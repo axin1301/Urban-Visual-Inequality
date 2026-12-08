@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import random
+import re
 import sqlite3
 import traceback
 from contextlib import closing
@@ -111,6 +112,26 @@ def model_setup(config):
     return model.eval(),processor
 
 
+
+STANDARDIZED_HEADINGS = (
+    "Vegetation", "Built form", "Building condition", "Outdoor amenities",
+    "Visible deterioration", "Variation across images",
+)
+
+
+def standardized_quality(text):
+    """Check all six fixed headings in order and with nonempty responses."""
+    headings = re.findall(r"(?m)^\\s*([1-6])[.)]\\s*([^:\\n]+):\\s*([^\\n]*)", text)
+    expected = [(str(i), label) for i, label in enumerate(STANDARDIZED_HEADINGS, 1)]
+    observed = [(number, label.strip()) for number, label, _ in headings]
+    return {
+        "complete": observed == expected and all(value.strip() for _, _, value in headings),
+        "dimensions_found": len(headings),
+        "headings_in_order": observed == expected,
+    }
+
+
+
 def infer(model, processor, condition, style, sats, stvs, config):
     import torch
     # Keep each image physically present in the same batch and mark its modality.
@@ -134,11 +155,31 @@ def infer(model, processor, condition, style, sats, stvs, config):
     try:
         with torch.inference_mode():
             outputs=model.generate(**inputs, do_sample=False,
-                                   max_new_tokens=config["max_new_tokens"])
+                max_new_tokens=config["max_new_tokens"],
+                return_dict_in_generate=True)
     except Exception as exc:
         raise RuntimeError(f"generation: {type(exc).__name__}: {exc}") from exc
-    return processor.decode(outputs[0][inputs["input_ids"].shape[1]:],
-                            skip_special_tokens=True).strip()
+    token_ids=outputs.sequences[0][inputs["input_ids"].shape[1]:]
+    tokens_generated=int(token_ids.shape[0])
+    eos_ids=model.generation_config.eos_token_id
+    if eos_ids is None:
+        eos_ids=processor.tokenizer.eos_token_id
+    if eos_ids is None:
+        eos_ids=[]
+    elif isinstance(eos_ids,int):
+        eos_ids=[eos_ids]
+    last_token=int(token_ids[-1]) if tokens_generated else None
+    stopped_at_eos=last_token in eos_ids
+    hit_token_limit=tokens_generated >= int(config["max_new_tokens"]) and not stopped_at_eos
+    text=processor.decode(token_ids,skip_special_tokens=True).strip()
+    qc={"generated_tokens":tokens_generated,"stopped_at_eos":stopped_at_eos,
+        "hit_token_limit":hit_token_limit,
+        "word_count":len(text.split())}
+    if style=="standardized":
+        qc.update(standardized_quality(text))
+    else:
+        qc["complete"]=bool(text)
+    return text,qc
 
 
 def main():
@@ -221,10 +262,16 @@ def main():
                         if t["stv_records"] and cached_stv is None:
                             cached_stv=[load_image(stv_db,"STV",x,cfg["max_image_edge"]) for x in t["stv_records"]]
                         phase="inference"
-                        result["text"]=infer(model,processor,t["condition"],t["prompt_type"],
+                        result["text"],result["quality"]=infer(
+                            model,processor,t["condition"],t["prompt_type"],
                             cached_sat if t["sat_records"] else [],
                             cached_stv if t["stv_records"] else [],cfg)
-                        result["status"]="ok"
+                        if result["quality"]["hit_token_limit"] or not result["quality"]["complete"]:
+                            result["status"]="incomplete"
+                            failures+=1
+                            print(f"INCOMPLETE {t['key']}: {result['quality']}",flush=True)
+                        else:
+                            result["status"]="ok"
                     except Exception as exc:
                         failures+=1
                         result["error"]=f"{type(exc).__name__}: {exc}"
