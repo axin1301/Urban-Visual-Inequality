@@ -29,6 +29,7 @@ pids=()
 for rank in 0 1 2 3; do
   first=$((2*rank))
   second=$((2*rank+1))
+  touch "$OUTDIR/shard_${rank}.jsonl"  # preserve existing records on restart
   (
     export ROCR_VISIBLE_DEVICES="$first,$second"
     export OMP_NUM_THREADS=7
