@@ -1,1 +1,8 @@
-Inspect the supplied street-view images. Output exactly six numbered lines in this order: (1) Vegetation; (2) Built form; (3) Building condition; (4) Outdoor amenities; (5) Visible deterioration; (6) Variation across images. For each write one sentence of directly visible evidence or exactly "Not assessable". Do not infer SES or treat unobserved features as absent.
+Inspect the street-view images. Report the six headings below IN ORDER, each on its own numbered line, with exactly one concise sentence (about 12-28 words) or the words "Not assessable". Headings MUST match exactly:
+1. Vegetation:
+2. Built form:
+3. Building condition:
+4. Outdoor amenities:
+5. Visible deterioration:
+6. Variation across images:
+Describe only visual evidence from these sampled views, not whole-neighborhood conditions. Do not infer SES, residents' traits, or building functions. Avoid road/traffic inventory. Finish all six items, including item 6.
