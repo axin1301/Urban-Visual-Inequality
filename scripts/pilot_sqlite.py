@@ -198,6 +198,7 @@ def main():
         if not args.dry_run: model,processor=model_setup(cfg)
         # Cache images only within a single CBG; never materialize the full city.
         previous=None
+        failures=0
         cached_sat=cached_stv=None
         with args.out.open("a",encoding="utf-8") as f:
             for i,t in enumerate(tasks,1):
@@ -216,11 +217,14 @@ def main():
                             cached_stv if t["stv_records"] else [],cfg)
                         result["status"]="ok"
                     except Exception as exc:
+                        failures+=1
                         result["error"]=f"{type(exc).__name__}: {exc}"
                 f.write(json.dumps(result,ensure_ascii=False,default=str)+"\n")
                 f.flush()
                 if i%20==0 or i==len(tasks):
                     print(f"{i}/{len(tasks)} tasks; last={result['status']}",flush=True)
+        if failures:
+            raise RuntimeError(f"{failures}/{len(tasks)} tasks failed; inspect the shard JSONL and retry. Successful tasks are retained.")
 
 
 if __name__=="__main__":
