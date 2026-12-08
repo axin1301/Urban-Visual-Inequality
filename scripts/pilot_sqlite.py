@@ -122,7 +122,7 @@ def infer(model, processor, condition, style, sats, stvs, config):
         if condition=="FUSION": content.append({"type":"text","text":"SET B: STREET VIEW"})
         for im in stvs: content.append({"type":"image","image":im})
     content.append({"type":"text","text":(PROMPTS/f"{style}_{condition.lower()}.txt").read_text()})
-    messages=[{"role":"system","content":(PROMPTS/"system.txt").read_text()},
+    messages=[{"role":"system","content":[{"type":"text","text":(PROMPTS/"system.txt").read_text()}]},
               {"role":"user","content":content}]
     try:
         inputs=processor.apply_chat_template(messages, tokenize=True,
