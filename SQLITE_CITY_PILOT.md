@@ -26,7 +26,7 @@ python scripts/pilot_sqlite.py \
   --city "Boston city" \
   --sat-db "$UVI_ROOT/CBG_satellite_z15_black.sqlite" \
   --stv-db "$UVI_ROOT/stv_images.sqlite" \
-  --lookup "$UVI_ROOT/STV-image-statistics/CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv" \
+  --lookup "$UVI_ROOT/CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv" \
   --paired-only --max-cbgs 5 --dry-run \
   --out results/boston_plan.jsonl
 ```
@@ -42,7 +42,7 @@ python scripts/pilot_sqlite.py \
   --city "Boston city" \
   --sat-db "$UVI_ROOT/CBG_satellite_z15_black.sqlite" \
   --stv-db "$UVI_ROOT/stv_images.sqlite" \
-  --lookup "$UVI_ROOT/STV-image-statistics/CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv" \
+  --lookup "$UVI_ROOT/CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv" \
   --paired-only --max-cbgs 5 \
   --out results/boston_inference.jsonl
 ```
@@ -54,7 +54,7 @@ python scripts/pilot_sqlite.py \
   --city "Boston city" \
   --sat-db "$UVI_ROOT/CBG_satellite_z15_black.sqlite" \
   --stv-db "$UVI_ROOT/stv_images.sqlite" \
-  --lookup "$UVI_ROOT/STV-image-statistics/CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv" \
+  --lookup "$UVI_ROOT/CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv" \
   --paired-only \
   --out results/boston_full.jsonl
 ```
