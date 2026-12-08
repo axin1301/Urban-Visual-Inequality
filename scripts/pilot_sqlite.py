@@ -21,6 +21,11 @@ def connect_ro(path):
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
 
+def shard_for_geoid(geoid, shard_count):
+    """Stable CBG sharding independent of Python hash randomization."""
+    return int(hashlib.sha256(geoid.encode("ascii")).hexdigest(), 16) % shard_count
+
+
 def sample_ids(ids, maximum, seed, key):
     ids = sorted(set(ids), key=str)
     rng = random.Random(int(hashlib.sha256(f"{seed}|{key}".encode()).hexdigest()[:16], 16))
@@ -94,6 +99,10 @@ def model_setup(config):
     from transformers import AutoProcessor, AutoModelForImageTextToText
     if not torch.cuda.is_available():
         raise RuntimeError("No GPU detected. On ROCm, PyTorch still uses torch.cuda APIs.")
+    expected = int(config.get("expected_visible_gpus", 0))
+    if expected and torch.cuda.device_count() != expected:
+        raise RuntimeError(f"Expected {expected} GPUs per worker, got {torch.cuda.device_count()}. Check ROCR_VISIBLE_DEVICES and Slurm binding.")
+    print(f"Worker sees {torch.cuda.device_count()} GPUs: {[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]}", flush=True)
     processor=AutoProcessor.from_pretrained(config["model_id"],trust_remote_code=False)
     model=AutoModelForImageTextToText.from_pretrained(
         config["model_id"],torch_dtype=getattr(torch,config["dtype"]),
@@ -136,9 +145,13 @@ def main():
     p.add_argument("--year",type=int,default=None,help="Optional filter on cbg.year in BOTH DBs")
     p.add_argument("--max-cbgs",type=int,default=0,help="0 = all eligible BGs; first N eligible for smoke test")
     p.add_argument("--paired-only",action="store_true",help="Only CBGs with both SAT and STV")
+    p.add_argument("--num-shards",type=int,default=1,help="Number of independent CBG workers")
+    p.add_argument("--shard-id",type=int,default=0,help="Worker index, from 0 to num-shards-1")
     p.add_argument("--dry-run",action="store_true",help="Do not fetch BLOBs or load a model")
     args=p.parse_args()
     cfg=json.loads(args.config.read_text())
+    if args.num_shards<1 or not 0<=args.shard_id<args.num_shards:
+        p.error("Require num-shards >= 1 and 0 <= shard-id < num-shards")
     args.out.parent.mkdir(parents=True,exist_ok=True)
     # Resume ONLY successful tasks. Different config uses separate output paths.
     completed=set()
@@ -162,6 +175,8 @@ def main():
             eligible+=1
             if args.max_cbgs and eligible>args.max_cbgs:
                 break
+            if shard_for_geoid(geoid,args.num_shards)!=args.shard_id:
+                continue
             sat_map={str(item["image_id"]):item for item in sat}
             stv_map={str(item["view_id"]):item for item in stv}
             sat_selected=[sat_map[v] for v in sample_ids(sat_map,cfg["max_sat_images"],cfg["seed"],geoid+":SAT")]
@@ -177,7 +192,7 @@ def main():
                         tasks.append(dict(key=key,city=args.city,geoid=geoid,
                                           year_filter=args.year,condition=condition,
                                           prompt_type=style,sat_records=a,stv_records=b))
-        print(f"City={args.city!r}; full_pool={len(cbgs)} CBGs; eligible_scanned={min(eligible,args.max_cbgs) if args.max_cbgs else eligible}; pending={len(tasks)} tasks",flush=True)
+        print(f"Shard={args.shard_id}/{args.num_shards}; City={args.city!r}; full_pool={len(cbgs)} CBGs; eligible_scanned={min(eligible,args.max_cbgs) if args.max_cbgs else eligible}; pending={len(tasks)} tasks",flush=True)
         if not tasks:return
         model=processor=None
         if not args.dry_run: model,processor=model_setup(cfg)
