@@ -121,7 +121,7 @@ STANDARDIZED_HEADINGS = (
 
 def standardized_quality(text):
     """Check all six fixed headings in order and with nonempty responses."""
-    headings = re.findall(r"(?m)^\\s*([1-6])[.)]\\s*([^:\\n]+):\\s*([^\\n]*)", text)
+    headings = re.findall(r"(?m)^\s*([1-6])[.)]\s*([^:\n]+):\s*([^\n]*)", text)
     expected = [(str(i), label) for i, label in enumerate(STANDARDIZED_HEADINGS, 1)]
     observed = [(number, label.strip()) for number, label, _ in headings]
     return {
