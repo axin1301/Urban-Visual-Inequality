@@ -65,7 +65,7 @@ def main():
             content=[{"type":"image","image":images[0]}]
         prompt=(ROOT/"prompts"/f"open_{condition.lower()}.txt").read_text()
         content.append({"type":"text","text":prompt})
-        messages=[{"role":"system","content":(ROOT/"prompts/system.txt").read_text()},
+        messages=[{"role":"system","content":[{"type":"text","text":(ROOT/"prompts/system.txt").read_text()}]},
                   {"role":"user","content":content}]
         print("Testing processor:",condition,flush=True)
         try:
