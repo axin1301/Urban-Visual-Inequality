@@ -1,1 +1,8 @@
-Inspect both satellite images (SET A) and street-view images (SET B) from one census block group. Output exactly six numbered lines in this order: (1) Vegetation; (2) Built form; (3) Building condition; (4) Outdoor amenities; (5) Visible deterioration; (6) Variation across images. For each cite direct evidence and distinguish SET A and SET B when appropriate, or write exactly "Not assessable". Do not infer SES or treat unseen features as absent.
+Inspect satellite images (SET A) and street-view images (SET B) of the same census block group. Report the six headings below IN ORDER, each on its own numbered line, with exactly ONE concise sentence per dimension (about 15-35 words) or "Not assessable". When appropriate label the evidence "SET A" and/or "SET B", without inventing image-specific correspondence.
+1. Vegetation:
+2. Built form:
+3. Building condition:
+4. Outdoor amenities:
+5. Visible deterioration:
+6. Variation across images:
+Only describe directly visible physical environments, not socioeconomic status, inferred building functions, or conditions outside sampled images. Avoid lengthy enumerations of roads or transport. Finish all six items, including item 6.
