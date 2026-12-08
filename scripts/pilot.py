@@ -63,7 +63,7 @@ def generate(model,processor,job,cfg):
     prompt=(ROOT/"prompts"/f'{job["prompt_type"]}_{job["condition"].lower()}.txt').read_text()
     parts.append({"type":"text","text":prompt})
     messages=[
-        {"role":"system","content":(ROOT/"prompts/system.txt").read_text()},
+        {"role":"system","content":[{"type":"text","text":(ROOT/"prompts/system.txt").read_text()}]},
         {"role":"user","content":parts}
     ]
     features=processor.apply_chat_template(messages,tokenize=True,add_generation_prompt=True,return_dict=True,return_tensors="pt")
