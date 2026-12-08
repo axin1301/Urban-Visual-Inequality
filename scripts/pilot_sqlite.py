@@ -6,6 +6,7 @@ import hashlib
 import json
 import random
 import sqlite3
+import traceback
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -123,13 +124,19 @@ def infer(model, processor, condition, style, sats, stvs, config):
     content.append({"type":"text","text":(PROMPTS/f"{style}_{condition.lower()}.txt").read_text()})
     messages=[{"role":"system","content":(PROMPTS/"system.txt").read_text()},
               {"role":"user","content":content}]
-    inputs=processor.apply_chat_template(messages, tokenize=True,
-        add_generation_prompt=True, return_dict=True, return_tensors="pt")
+    try:
+        inputs=processor.apply_chat_template(messages, tokenize=True,
+            add_generation_prompt=True, return_dict=True, return_tensors="pt")
+    except Exception as exc:
+        raise RuntimeError(f"prompt_processing: {type(exc).__name__}: {exc}") from exc
     # In auto device-map mode, input tensors start on the first parameter's device.
     inputs=inputs.to(next(model.parameters()).device)
-    with torch.inference_mode():
-        outputs=model.generate(**inputs, do_sample=False,
-                               max_new_tokens=config["max_new_tokens"])
+    try:
+        with torch.inference_mode():
+            outputs=model.generate(**inputs, do_sample=False,
+                                   max_new_tokens=config["max_new_tokens"])
+    except Exception as exc:
+        raise RuntimeError(f"generation: {type(exc).__name__}: {exc}") from exc
     return processor.decode(outputs[0][inputs["input_ids"].shape[1]:],
                             skip_special_tokens=True).strip()
 
@@ -207,11 +214,13 @@ def main():
                     cached_sat=cached_stv=None
                 result={**t,"model_id":cfg["model_id"],"status":"planned" if args.dry_run else "error"}
                 if not args.dry_run:
+                    phase="image_loading"
                     try:
                         if t["sat_records"] and cached_sat is None:
                             cached_sat=[load_image(sat_db,"SAT",x,cfg["max_image_edge"]) for x in t["sat_records"]]
                         if t["stv_records"] and cached_stv is None:
                             cached_stv=[load_image(stv_db,"STV",x,cfg["max_image_edge"]) for x in t["stv_records"]]
+                        phase="inference"
                         result["text"]=infer(model,processor,t["condition"],t["prompt_type"],
                             cached_sat if t["sat_records"] else [],
                             cached_stv if t["stv_records"] else [],cfg)
@@ -219,6 +228,10 @@ def main():
                     except Exception as exc:
                         failures+=1
                         result["error"]=f"{type(exc).__name__}: {exc}"
+                        result["phase"]=phase
+                        result["traceback"]=traceback.format_exc(limit=12)
+                        if failures==1:
+                            print("FIRST TASK ERROR:", result["traceback"], flush=True)
                 f.write(json.dumps(result,ensure_ascii=False,default=str)+"\n")
                 f.flush()
                 if i%20==0 or i==len(tasks):
