@@ -35,6 +35,8 @@ for rank in 0 1 2 3; do
     export OMP_NUM_THREADS=7
     export TOKENIZERS_PARALLELISM=false
     echo "worker=$rank ROCR_VISIBLE_DEVICES=$ROCR_VISIBLE_DEVICES"
+    extra_args=()
+    if [[ -n "${MAX_CBGS:-}" ]]; then extra_args=(--max-cbgs "$MAX_CBGS"); fi
     python scripts/pilot_sqlite.py \
       --city "$CITY" \
       --sat-db "$UVI_ROOT/CBG_satellite_z15_black.sqlite" \
@@ -45,7 +47,7 @@ for rank in 0 1 2 3; do
       --shard-id "$rank" \
       --config configs/pilot_2gpu.json \
       --out "$OUTDIR/shard_${rank}.jsonl" \
-      ${MAX_CBGS:+--max-cbgs "$MAX_CBGS"}
+      "${extra_args[@]}"
   ) > "$OUTDIR/worker_${rank}.log" 2>&1 &
   pids+=("$!")
 done
