@@ -4,7 +4,7 @@
   "max_sat_images": 4,
   "max_stv_images": 8,
   "max_image_edge": 1024,
-  "max_new_tokens": 350,
+  "max_new_tokens": 1024,
   "conditions": [
     "SAT",
     "STV",
