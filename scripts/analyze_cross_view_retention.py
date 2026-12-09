@@ -73,7 +73,13 @@ def concept_mentions(text):
         for match in regex.finditer(text):
             preceding = text[max(0, match.start() - 115):match.start()]
             preceding = re.split(r"[.;\n]|\b(?:but|however|although|while|whereas)\b", preceding, flags=re.I)[-1]
-            if NEGATION_RE.search(preceding):
+            following = text[match.end():match.end() + 55]
+            following = re.split(r"[.;\\n]|\\b(?:but|however|although|while|whereas)\\b", following, flags=re.I)[0]
+            trailing_negation = re.match(
+                r"(?i)^\\s*(?:are|is|were|was)?\\s*(?:not|never)\\s+"
+                r"(?:clearly\\s+)?(?:visible|identified|identifiable|discernible|present|shown|observed)\\b",
+                following)
+            if NEGATION_RE.search(preceding) or trailing_negation:
                 labels.append("negated")
             elif HEDGE_RE.search(preceding[-55:]) or HEDGE_RE.search(match.group(0)):
                 labels.append("tentative")
