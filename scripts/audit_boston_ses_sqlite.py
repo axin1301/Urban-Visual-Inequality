@@ -68,24 +68,31 @@ def acs_income(path):
 
 
 def count_images(db_path, city, modality):
-    counts = {}
+    """Count candidate image IDs from metadata, without touching image BLOB tables.
+
+    This is a fast *preliminary* coverage audit. Selected candidates must be
+    verified against image tables before expensive MLLM inference.
+    """
+    distinct = defaultdict(set)
     with connection(db_path) as db:
         if modality == "SAT":
-            sql = """SELECT c.cbg_code, COUNT(DISTINCT c.image_id)
+            sql = """SELECT c.cbg_code, c.image_id
                      FROM cbg c
                      WHERE c.city_name=? AND c.status='ready'
-                       AND EXISTS (SELECT 1 FROM images i WHERE i.image_id=c.image_id)
-                     GROUP BY c.cbg_code"""
+                       AND c.image_id IS NOT NULL"""
         else:
-            sql = """SELECT c.cbg_code, COUNT(DISTINCT v.view_id)
-                     FROM cbg c
-                     JOIN view_cbg cv ON cv.cbg_id=c.cbg_id
-                     JOIN views v ON v.view_id=cv.view_id
-                     WHERE c.city_name=?
-                       AND EXISTS (SELECT 1 FROM images i WHERE i.view_id=v.view_id)
-                     GROUP BY c.cbg_code"""
-        for geoid, count in db.execute(sql, (city,)):
-            counts[str(geoid)] = int(count)
+            sql = """SELECT c.cbg_code, cv.view_id
+                     FROM cbg c JOIN view_cbg cv ON cv.cbg_id=c.cbg_id
+                     WHERE c.city_name=? AND cv.view_id IS NOT NULL"""
+        print(f"[{modality}] scanning metadata from {db_path.name} (no images table)...", flush=True)
+        n = 0
+        for geoid, image_id in db.execute(sql, (city,)):
+            distinct[str(geoid)].add(str(image_id))
+            n += 1
+            if n % 250000 == 0:
+                print(f"[{modality}] {n:,} image mappings scanned; {len(distinct):,} CBGs", flush=True)
+    counts = {geoid: len(ids) for geoid, ids in distinct.items()}
+    print(f"[{modality}] done: {n:,} mappings, {len(counts):,} CBGs", flush=True)
     return counts
 
 
@@ -123,8 +130,11 @@ def save_csv(path, rows, columns):
 
 
 def audit(city, lookup, acs, sat_db, stv_db, per_quintile, seed):
+    print("[AUDIT] Loading city GEOIDs from lookup...", flush=True)
     geoids = city_geoids(lookup, city)
+    print(f"[AUDIT] {len(geoids):,} city CBGs; reading ACS...", flush=True)
     incomes = acs_income(acs)
+    print(f"[AUDIT] {len(incomes):,} ACS rows loaded", flush=True)
     sat = count_images(sat_db, city, "SAT")
     stv = count_images(stv_db, city, "STV")
     rows = []
@@ -163,6 +173,7 @@ def audit(city, lookup, acs, sat_db, stv_db, per_quintile, seed):
         "quintile_universe": "All lookup-defined Boston CBGs with valid ACS median household income.",
         "cautions": [
             "ACS values are independent socioeconomic labels, not visual ground truth.",
+            "Counts are metadata candidate IDs only: image-table existence and BLOB decodability are NOT checked.",
             "CBG imagery counts reflect distinct DB image/view IDs, not geographic coverage quality.",
             "Census lookup/ACS geographic vintages should be checked for comparability.",
             "Differences in paired coverage by SES may create selection bias.",
@@ -182,6 +193,7 @@ def audit(city, lookup, acs, sat_db, stv_db, per_quintile, seed):
             "paired_rate": round(paired / len(group), 6) if group else "",
             "selected_cbgs": sum(r["income_quintile"] == q for r in selected),
         })
+    print(f"[AUDIT] Computed SES groups and selected {len(selected)} CBGs", flush=True)
     return rows, selected, by_income, summary
 
 
@@ -205,6 +217,7 @@ def main():
     for path in (sat_db, stv_db, lookup, args.acs):
         if not path.is_file():
             parser.error(f"Required file not found: {path}")
+    print("[AUDIT] Starting fast metadata-only coverage audit", flush=True)
     rows, selected, by_income, summary = audit(
         args.city, lookup, args.acs, sat_db, stv_db, args.per_quintile, args.seed)
     args.outdir.mkdir(parents=True, exist_ok=True)
