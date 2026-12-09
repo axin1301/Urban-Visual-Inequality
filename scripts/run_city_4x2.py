@@ -27,6 +27,8 @@ def worker_command(args, rank):
     ]
     if args.max_cbgs:
         cmd.extend(["--max-cbgs", str(args.max_cbgs)])
+    if args.cbg_list:
+        cmd.extend(["--cbg-list", str(args.cbg_list.resolve())])
     if args.dry_run:
         cmd.append("--dry-run")
     return cmd
@@ -46,11 +48,16 @@ def main():
     p.add_argument("--max-cbgs", type=int, default=20,
                    help="Total first N paired CBGs across ALL workers; 0 means entire city")
     p.add_argument("--outdir", type=Path, default=Path("results/boston_20cbgs_v3_8gpu"))
+    p.add_argument("--cbg-list", type=Path, help="SES-stratified sample CSV; process exactly these GEOIDs")
     p.add_argument("--dry-run", action="store_true", help="Plan tasks without GPUs/model/images")
     args = p.parse_args()
     if args.max_cbgs < 0:
         p.error("--max-cbgs must be >= 0")
-    for path in (args.sat_db, args.stv_db, args.lookup, args.config):
+    if args.cbg_list and args.max_cbgs not in (0, 20):
+        p.error("When using --cbg-list, omit --max-cbgs or set --max-cbgs 0")
+    if args.cbg_list:
+        args.max_cbgs=0
+    for path in (args.sat_db, args.stv_db, args.lookup, args.config, *([args.cbg_list] if args.cbg_list else [])):
         if not path.is_file():
             p.error(f"Required file not found: {path}")
     if not args.dry_run:
