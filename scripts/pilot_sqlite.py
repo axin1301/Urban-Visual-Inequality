@@ -34,6 +34,26 @@ def sample_ids(ids, maximum, seed, key):
     return sorted(rng.sample(ids, min(len(ids), maximum)), key=str)
 
 
+def read_cbg_list(path, city):
+    """Read an explicit sampled CBG list, validating identifiers and city."""
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "geoid" not in reader.fieldnames:
+            raise ValueError(f"{path}: expected CSV column geoid")
+        selected = set()
+        for row in reader:
+            if "city" in reader.fieldnames and row["city"].strip() != city:
+                raise ValueError(f"{path}: city mismatch for GEOID {row['geoid']}")
+            geoid = row["geoid"].strip()
+            if len(geoid) != 12 or not geoid.isdigit():
+                raise ValueError(f"{path}: invalid GEOID {geoid!r}")
+            if geoid in selected:
+                raise ValueError(f"{path}: duplicate GEOID {geoid}")
+            selected.add(geoid)
+    if not selected:
+        raise ValueError(f"{path}: no CBGs selected")
+    return selected
+
 def all_cbgs(sat_db, stv_db, city, lookup=None):
     """City geographic lookup defines full universe when provided; otherwise union of DB CBGs."""
     pool = set()
@@ -192,6 +212,7 @@ def main():
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--year",type=int,default=None,help="Optional filter on cbg.year in BOTH DBs")
     p.add_argument("--max-cbgs",type=int,default=0,help="0 = all eligible BGs; first N eligible for smoke test")
+    p.add_argument("--cbg-list",type=Path,help="CSV with geoid and optional city; only these CBGs are processed")
     p.add_argument("--paired-only",action="store_true",help="Only CBGs with both SAT and STV")
     p.add_argument("--num-shards",type=int,default=1,help="Number of independent CBG workers")
     p.add_argument("--shard-id",type=int,default=0,help="Worker index, from 0 to num-shards-1")
@@ -212,6 +233,13 @@ def main():
                         completed.add(obj["key"])
     with closing(connect_ro(args.sat_db)) as sat_db, closing(connect_ro(args.stv_db)) as stv_db:
         cbgs=list(all_cbgs(sat_db,stv_db,args.city,args.lookup))
+        if args.cbg_list:
+            selected=read_cbg_list(args.cbg_list,args.city)
+            unknown=selected.difference(cbgs)
+            if unknown:
+                raise ValueError(f"CBG list includes {len(unknown)} GEOIDs outside the city lookup; examples={sorted(unknown)[:5]}")
+            cbgs=[geoid for geoid in cbgs if geoid in selected]
+            print(f"Explicit CBG sample: {len(cbgs)} CBGs from {args.cbg_list}",flush=True)
         # Metadata only: candidate IDs are cheap, and images remain in SQLite.
         tasks=[]
         eligible=0
