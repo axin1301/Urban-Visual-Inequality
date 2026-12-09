@@ -5,7 +5,7 @@ v3 audits **existing** Qwen narratives from the Boston 300-CBG sample. No new im
 ## Update and test
 
     git pull origin main
-    python -m pytest -q tests/test_boston_nli_v3.py
+    python -m pytest -q tests/test_boston_nli_v3.py tests/test_boston_nli_v3_ses.py
     python -c "import pandas,numpy,torch,transformers,sentence_transformers"
 
 ## Pilot on LUMI (200 claims)
@@ -51,3 +51,18 @@ The selected source set should be about 2497 claims in full mode for the unchang
 ## Cautions
 
 The source texts and their original regex concepts may be wrong. This remains text-to-text audit, NOT independent visual verification. A claim marked scope_ambiguous is not an information omission. NLI softmax values are not calibrated truth probabilities. Selecting on source-mentions biases conditional denominators, and spatial autocorrelation remains unaddressed. The earlier Boston exploratory SES trends are not confirmatory.
+
+## Separate retrieval-coverage versus NLI-support SES analysis
+
+    python scripts/analyze_boston_nli_v3.py \
+      --claims results/boston_nli_v3_full/claim_decisions.csv \
+      --outdir results/boston_nli_v3_full_stats \
+      --permutations 2000 --seed 42
+
+This creates cbg_two_stage_metrics.csv and ses_two_stage_tests.csv. Distinguish:
+- retrieval_rate: fraction of source claims with same/related concept found in Fusion top-k.
+- supported_all_rate: fraction of all source claims with a directional NLI entailment label.
+- supported_given_retrieved: conditional fraction among same/related retrieved source claims; undefined if denominator is zero.
+- abstention_rate: proportion of source claims with ambiguous negation/context scope.
+
+All are text-to-text and source-mention-conditioned, not image measures. Permutation tests ignore spatial autocorrelation.
