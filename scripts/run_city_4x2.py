@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Launch 4 independent Qwen3-VL workers, each using 2 ROCm GCDs, without sbatch.
+
+Run inside an EXISTING allocation exposing 8 GPUs, not on a login node.
+Each worker owns a stable CBG shard and writes a separate JSONL/log.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def worker_command(args, rank):
+    cmd = [
+        sys.executable, "-u", str(ROOT / "scripts/pilot_sqlite.py"),
+        "--city", args.city,
+        "--sat-db", str(args.sat_db),
+        "--stv-db", str(args.stv_db),
+        "--lookup", str(args.lookup),
+        "--paired-only",
+        "--num-shards", "4", "--shard-id", str(rank),
+        "--config", str(args.config),
+        "--out", str(args.outdir / f"shard_{rank}.jsonl"),
+    ]
+    if args.max_cbgs:
+        cmd.extend(["--max-cbgs", str(args.max_cbgs)])
+    if args.dry_run:
+        cmd.append("--dry-run")
+    return cmd
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    default_root = Path(os.environ.get(
+        "UVI_ROOT", "/scratch/project_462001391/xiyanxin/Urban_Visual_Inequality"
+    ))
+    p.add_argument("--city", default="Boston city")
+    p.add_argument("--sat-db", type=Path, default=default_root / "CBG_satellite_z15_black.sqlite")
+    p.add_argument("--stv-db", type=Path, default=default_root / "stv_images.sqlite")
+    p.add_argument("--lookup", type=Path, default=default_root /
+                   "CBD-city-data/Basic_Geographic_Statistics/Geographic_Lookup_Table_Between_City_CBG.csv")
+    p.add_argument("--config", type=Path, default=ROOT / "configs/pilot_2gpu.json")
+    p.add_argument("--max-cbgs", type=int, default=20,
+                   help="Total first N paired CBGs across ALL workers; 0 means entire city")
+    p.add_argument("--outdir", type=Path, default=Path("results/boston_20cbgs_v3_8gpu"))
+    p.add_argument("--dry-run", action="store_true", help="Plan tasks without GPUs/model/images")
+    args = p.parse_args()
+    if args.max_cbgs < 0:
+        p.error("--max-cbgs must be >= 0")
+    for path in (args.sat_db, args.stv_db, args.lookup, args.config):
+        if not path.is_file():
+            p.error(f"Required file not found: {path}")
+    if not args.dry_run:
+        try:
+            import torch
+        except ImportError as exc:
+            p.error(f"ROCm PyTorch is required: {exc}")
+        visible = torch.cuda.device_count()
+        if visible != 8:
+            p.error(f"Need exactly 8 visible ROCm GPU devices, got {visible}. "
+                    "Run on a full-node GPU allocation; not a login node.")
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    workers = []
+    try:
+        for rank in range(4):
+            env = os.environ.copy()
+            # Each worker gets exactly two GCDs. These variables must be set
+            # BEFORE importing torch, so every worker has its own process.
+            for variable in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES",
+                             "GPU_DEVICE_ORDINAL"):
+                env.pop(variable, None)
+            env["ROCR_VISIBLE_DEVICES"] = f"{2*rank},{2*rank+1}"
+            env["OMP_NUM_THREADS"] = "7"
+            env["TOKENIZERS_PARALLELISM"] = "false"
+            command = worker_command(args, rank)
+            logfile = args.outdir / f"worker_{rank}.log"
+            # Append logs on resume; JSONL is append-only and successful tasks are skipped.
+            handle = logfile.open("a", encoding="utf-8")
+            handle.write(f"\n--- Worker {rank} launched; GPU mask {env['ROCR_VISIBLE_DEVICES']} ---\n")
+            handle.flush()
+            try:
+                proc = subprocess.Popen(command, cwd=ROOT, env=env,
+                                        stdout=handle, stderr=subprocess.STDOUT)
+            finally:
+                handle.close()
+            workers.append((rank, proc, logfile))
+            print(f"Worker {rank}: GPUs {env['ROCR_VISIBLE_DEVICES']}; "
+                  f"pid={proc.pid}; log={logfile}", flush=True)
+        failures = []
+        for rank, proc, logfile in workers:
+            code = proc.wait()
+            print(f"Worker {rank}: exit={code}", flush=True)
+            if code:
+                failures.append((rank, code, logfile))
+        if failures:
+            for rank, code, logfile in failures:
+                print(f"FAILED worker {rank} exit={code}; inspect {logfile}", file=sys.stderr)
+            raise SystemExit(1)
+        # Import only now so launching workers does not require the merge script
+        # as a package; all shard files exist (even when no tasks for a shard).
+        combined = args.outdir / "combined.jsonl"
+        merge_cmd = [sys.executable, str(ROOT / "scripts/merge_pilot_shards.py"),
+                     "--inputs", *[str(args.outdir / f"shard_{i}.jsonl") for i in range(4)],
+                     "--out", str(combined)]
+        subprocess.run(merge_cmd, check=True, cwd=ROOT)
+        print(f"Combined output: {combined}", flush=True)
+    except KeyboardInterrupt:
+        print("Interrupted: terminating workers; existing JSONL results are preserved.", file=sys.stderr)
+        for _, proc, _ in workers:
+            if proc.poll() is None:
+                proc.terminate()
+        for _, proc, _ in workers:
+            try: proc.wait(timeout=15)
+            except subprocess.TimeoutExpired: proc.kill()
+        raise SystemExit(130)
+
+
+if __name__ == "__main__":
+    main()
