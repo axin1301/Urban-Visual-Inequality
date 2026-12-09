@@ -309,7 +309,7 @@ def main():
                       avg_seconds_per_task=None,eta_seconds=None)
         write_progress(args.progress_file,progress)
         if not tasks:
-            progress.update(state="complete",eta_seconds=0)
+            progress.update(state="dry_run_complete" if args.dry_run else "complete",eta_seconds=0)
             write_progress(args.progress_file,progress)
             print("All tasks already completed; nothing to rerun.",flush=True)
             return
@@ -367,10 +367,12 @@ def main():
                 left=len(tasks)-i
                 remaining_success=total_assigned-prior_done-successful_run
                 progress.update(
-                    state="running" if left else ("needs_retry" if failures else "complete"),
-                    done=prior_done+successful_run,attempted=prior_done+i,
+                    state=("dry_run" if left else "dry_run_complete") if args.dry_run
+                          else ("running" if left else ("needs_retry" if failures else "complete")),
+                    done=prior_done+i if args.dry_run else prior_done+successful_run,
+                    attempted=prior_done+i,
                     run_done=i,successful_this_run=successful_run,
-                    pending=remaining_success,
+                    pending=left if args.dry_run else remaining_success,
                     failures_this_run=failures,
                     last_task_seconds=result["elapsed_seconds"],
                     last_status=result["status"],
