@@ -8,7 +8,6 @@ import argparse
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +76,8 @@ def main():
             env["OMP_NUM_THREADS"] = "7"
             env["TOKENIZERS_PARALLELISM"] = "false"
             command = worker_command(args, rank)
+            # Empty shards must still have files so merging works.
+            (args.outdir / f"shard_{rank}.jsonl").touch(exist_ok=True)
             logfile = args.outdir / f"worker_{rank}.log"
             # Append logs on resume; JSONL is append-only and successful tasks are skipped.
             handle = logfile.open("a", encoding="utf-8")
