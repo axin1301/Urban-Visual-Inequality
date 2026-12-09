@@ -25,6 +25,7 @@ def test_dimension_parser():
 def test_negation_not_counted_as_presence():
     assert audit.concept_mentions("No parks or playgrounds are visible.")["parks"] == "negated"
     assert audit.concept_mentions("No parks or playgrounds are visible.")["playgrounds"] == "negated"
+    assert audit.concept_mentions("Parks are not visible.")["parks"] == "negated"
     assert audit.concept_mentions("A playground is visible.")["playgrounds"] == "affirmed"
     assert audit.concept_mentions("A possible park is visible.")["parks"] == "tentative"
 
