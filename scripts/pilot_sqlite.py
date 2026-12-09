@@ -296,16 +296,37 @@ def main():
                         tasks.append(dict(key=key,city=args.city,geoid=geoid,
                                           year_filter=args.year,condition=condition,
                                           prompt_type=style,sat_records=a,stv_records=b))
-        print(f"Shard={args.shard_id}/{args.num_shards}; City={args.city!r}; full_pool={len(cbgs)} CBGs; eligible_scanned={min(eligible,args.max_cbgs) if args.max_cbgs else eligible}; pending={len(tasks)} tasks",flush=True)
-        if not tasks:return
+        prior_done=total_assigned-len(tasks)
+        planning_s=time.monotonic()-run_start
+        print(f"Shard={args.shard_id}/{args.num_shards}; City={args.city!r}; "
+              f"assigned={total_assigned} already_ok={prior_done} pending={len(tasks)} "
+              f"planning={fmt_time(planning_s)}",flush=True)
+        progress=dict(shard_id=args.shard_id,num_shards=args.num_shards,
+                      state="planned" if args.dry_run else "loading_model",
+                      total=total_assigned,done=prior_done,prior_done=prior_done,
+                      run_done=0,pending=len(tasks),failures_this_run=0,
+                      elapsed_seconds=round(planning_s,2),
+                      avg_seconds_per_task=None,eta_seconds=None)
+        write_progress(args.progress_file,progress)
+        if not tasks:
+            progress.update(state="complete",eta_seconds=0)
+            write_progress(args.progress_file,progress)
+            print("All tasks already completed; nothing to rerun.",flush=True)
+            return
         model=processor=None
-        if not args.dry_run: model,processor=model_setup(cfg)
+        if not args.dry_run:
+            model,processor=model_setup(cfg)
+            progress.update(state="running",
+                            model_load_seconds=round(time.monotonic()-run_start-planning_s,2))
+            write_progress(args.progress_file,progress)
+        inference_start=time.monotonic()
         # Cache images only within a single CBG; never materialize the full city.
         previous=None
         failures=0
         cached_sat=cached_stv=None
         with args.out.open("a",encoding="utf-8") as f:
             for i,t in enumerate(tasks,1):
+                task_start=time.monotonic()
                 if t["geoid"]!=previous:
                     previous=t["geoid"]
                     cached_sat=cached_stv=None
@@ -335,10 +356,28 @@ def main():
                         result["traceback"]=traceback.format_exc(limit=12)
                         if failures==1:
                             print("FIRST TASK ERROR:", result["traceback"], flush=True)
+                result["elapsed_seconds"]=round(time.monotonic()-task_start,3)
+                result["finished_at_utc"]=timestamp_utc()
                 f.write(json.dumps(result,ensure_ascii=False,default=str)+"\n")
                 f.flush()
-                if i%20==0 or i==len(tasks):
-                    print(f"{i}/{len(tasks)} tasks; last={result['status']}",flush=True)
+                avg=(time.monotonic()-inference_start)/i
+                left=len(tasks)-i
+                progress.update(
+                    state="running" if left else ("failed" if failures else "complete"),
+                    done=prior_done+i,run_done=i,pending=left,
+                    failures_this_run=failures,
+                    last_task_seconds=result["elapsed_seconds"],
+                    last_status=result["status"],
+                    elapsed_seconds=round(time.monotonic()-run_start,2),
+                    avg_seconds_per_task=round(avg,2),eta_seconds=round(left*avg,1))
+                write_progress(args.progress_file,progress)
+                if i%args.log_every==0 or i==len(tasks):
+                    print(f"Shard={args.shard_id}: {prior_done+i}/{total_assigned} "
+                          f"(new {i}/{len(tasks)}, errors={failures}); "
+                          f"last={result['status']} {result['elapsed_seconds']:.1f}s; "
+                          f"elapsed={fmt_time(progress['elapsed_seconds'])}; "
+                          f"avg={avg:.1f}s/task ETA={fmt_time(progress['eta_seconds'])}",
+                          flush=True)
         if failures:
             raise RuntimeError(f"{failures}/{len(tasks)} tasks failed; inspect the shard JSONL and retry. Successful tasks are retained.")
 
