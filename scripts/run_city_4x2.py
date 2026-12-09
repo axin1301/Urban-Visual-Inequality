@@ -8,6 +8,8 @@ import argparse
 import os
 import subprocess
 import sys
+import time
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,8 @@ def worker_command(args, rank):
         cmd.extend(["--max-cbgs", str(args.max_cbgs)])
     if args.cbg_list:
         cmd.extend(["--cbg-list", str(args.cbg_list.resolve())])
+    cmd.extend(["--progress-file", str((args.outdir / f"progress_{rank}.json").resolve()),
+                "--log-every", str(args.log_every)])
     if args.dry_run:
         cmd.append("--dry-run")
     return cmd
@@ -50,7 +54,11 @@ def main():
     p.add_argument("--outdir", type=Path, default=Path("results/boston_20cbgs_v3_8gpu"))
     p.add_argument("--cbg-list", type=Path, help="SES-stratified sample CSV; process exactly these GEOIDs")
     p.add_argument("--dry-run", action="store_true", help="Plan tasks without GPUs/model/images")
+    p.add_argument("--progress-interval",type=int,default=60,help="Seconds between four-worker summaries")
+    p.add_argument("--log-every",type=int,default=10,help="Worker log frequency in tasks")
     args = p.parse_args()
+    if args.progress_interval<5 or args.log_every<1:
+        p.error("--progress-interval must be >=5 and --log-every >=1")
     if args.max_cbgs < 0:
         p.error("--max-cbgs must be >= 0")
     if args.cbg_list and args.max_cbgs not in (0, 20):
@@ -98,12 +106,31 @@ def main():
             workers.append((rank, proc, logfile))
             print(f"Worker {rank}: GPUs {env['ROCR_VISIBLE_DEVICES']}; "
                   f"pid={proc.pid}; log={logfile}", flush=True)
-        failures = []
-        for rank, proc, logfile in workers:
-            code = proc.wait()
-            print(f"Worker {rank}: exit={code}", flush=True)
+        print("Monitoring worker progress; worker status files are updated after every task.",flush=True)
+        while any(proc.poll() is None for _,proc,_ in workers):
+            time.sleep(args.progress_interval)
+            summaries=[]
+            for rank,proc,_ in workers:
+                statusfile=args.outdir / f"progress_{rank}.json"
+                try:
+                    status=json.loads(statusfile.read_text(encoding="utf-8"))
+                    state=status.get("state","unknown")
+                    summaries.append((rank,state,status.get("done"),status.get("total"),
+                                      status.get("eta_seconds")))
+                except (OSError,ValueError):
+                    summaries.append((rank,"initializing",None,None,None))
+            for rank,state,done,total,eta in summaries:
+                eta_text=("?" if eta is None else f"{eta/60:.1f}min")
+                print(f"  shard{rank}: {done if done is not None else '?'}"
+                      f"/{total if total is not None else '?'} "
+                      f"{state} ETA={eta_text}",flush=True)
+            print("  Overall completion determined by slowest active shard; ETAs are estimates.",flush=True)
+        failures=[]
+        for rank,proc,logfile in workers:
+            code=proc.wait()
+            print(f"Worker {rank}: exit={code}",flush=True)
             if code:
-                failures.append((rank, code, logfile))
+                failures.append((rank,code,logfile))
         if failures:
             for rank, code, logfile in failures:
                 print(f"FAILED worker {rank} exit={code}; inspect {logfile}", file=sys.stderr)
