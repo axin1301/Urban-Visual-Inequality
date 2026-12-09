@@ -10,10 +10,25 @@ import subprocess
 import sys
 import time
 import json
+import hashlib
+import fcntl
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+
+def run_signature(args):
+    """Prevent accidentally resuming different models/prompts/samples into one output."""
+    prompt_dir=ROOT / "prompts"
+    files=[args.config, *sorted(prompt_dir.glob("*.txt"))]
+    hashes={str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path):
+            hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    if args.cbg_list:
+        hashes["cbg_sample_sha256"]=hashlib.sha256(args.cbg_list.read_bytes()).hexdigest()
+    return dict(city=args.city,max_cbgs=args.max_cbgs,
+                sample=str(args.cbg_list.resolve()) if args.cbg_list else None,
+                sat_db=str(args.sat_db.resolve()),stv_db=str(args.stv_db.resolve()),
+                lookup=str(args.lookup.resolve()),hashes=hashes)
 
 def worker_command(args, rank):
     cmd = [
@@ -77,7 +92,26 @@ def main():
         if visible != 8:
             p.error(f"Need exactly 8 visible ROCm GPU devices, got {visible}. "
                     "Run on a full-node GPU allocation; not a login node.")
+    args.outdir=args.outdir.resolve()
     args.outdir.mkdir(parents=True, exist_ok=True)
+    # Keep the lock handle open until launcher exits, including while workers run.
+    lock_handle=(args.outdir / ".runner.lock").open("a+")
+    try:
+        fcntl.flock(lock_handle,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        p.error(f"Another new-version launcher already owns {args.outdir}; do not run the same shards concurrently")
+    signature=run_signature(args)
+    manifest=args.outdir / "run_manifest.json"
+    if manifest.exists():
+        original=json.loads(manifest.read_text(encoding="utf-8"))
+        if original != signature:
+            p.error(f"Run settings changed for {args.outdir}; use a NEW output directory to avoid mixing outputs")
+    else:
+        if any((args.outdir / f"shard_{rank}.jsonl").exists() and
+               (args.outdir / f"shard_{rank}.jsonl").stat().st_size>0 for rank in range(4)):
+            print("WARNING: resuming legacy shard files without an earlier manifest; "
+                  "confirm model, prompts, CBG sample and config are unchanged.",flush=True)
+        manifest.write_text(json.dumps(signature,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     workers = []
     try:
         for rank in range(4):
