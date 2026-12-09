@@ -192,6 +192,10 @@ def choose_candidates(atom,concept,fusion_clauses,retriever,cache,k):
                  key=lambda x:(-x[1],x[0]))
     similar=sorted(rows,key=lambda x:(-x[1],x[0]))
     selected=[]
+    # Reserve one semantic-nearest candidate, then allocate remaining slots
+    # to exact/related concepts, with semantic backups if still available.
+    if similar:
+        selected.append(similar[0])
     for pool in (same,broad,similar):
         for r in pool:
             if r not in selected and len(selected)<k:
