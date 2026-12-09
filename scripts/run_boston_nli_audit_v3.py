@@ -19,11 +19,11 @@ from run_boston_nli_audit import (CONCEPTS, fusion_index, get_sentences,
                                   jaccard, label_indices, select_claims)
 from analyze_cross_view_retention import concept_mentions
 
-NEGATIVE = re.compile(r"\\b(?:no|not|without|neither|lack(?:s|ing)?|absen(?:t|ce)|"
-                      r"cannot|can't|none)\\b",re.I)
-CONTRAST = re.compile(r"\\b(?:but|although|however|while|whereas|only)\\b",re.I)
-PREFIX = re.compile(r"^\\s*(?:[1-6][.)]\\s*)?(?:Vegetation|Built form|Building condition|"
-                    r"Outdoor amenities|Visible deterioration|Variation across images)\\s*:\\s*",re.I)
+NEGATIVE = re.compile(r"\b(?:no|not|without|neither|lack(?:s|ing)?|absen(?:t|ce)|"
+                      r"cannot|can't|none)\b", re.I)
+CONTRAST = re.compile(r"\b(?:but|although|however|while|whereas|only)\b", re.I)
+PREFIX = re.compile(r"^\s*(?:[1-6][.)]\s*)?(?:Vegetation|Built form|Building condition|"
+                    r"Outdoor amenities|Visible deterioration|Variation across images)\s*:\s*", re.I)
 CLAUSE_SPLIT = re.compile(r"\s*[;]\s*|\s*,?\s+\b(?:but|whereas|although|however|while)\b\s*,?\s+", re.I)
 SCOPE = re.compile(r"\b(?:public|private|dedicated|clearly|identifiable|confirmed|"
                    r"overall|most|some|few|minor|majority|locally|possibly|"
@@ -324,6 +324,10 @@ def main():
             flat.append({k:v for k,v in rec.items() if k!="candidates"}|candidate)
     selected=pd.DataFrame([{k:v for k,v in rec.items() if k!="candidates"}
                             for rec in by_id.values()])
+    # Reject stale records from a different claim set even in a legacy directory.
+    expected_ids={claim_id(row) for _,row in claims.iterrows()}
+    if not set(selected.claim_id).issubset(expected_ids):
+        raise ValueError("JSONL contains claim IDs absent from selected input")
     selected.to_csv(a.outdir/"claim_decisions.csv",index=False)
     pd.DataFrame(flat).to_csv(a.outdir/"candidate_nli_scores.csv",index=False)
     if not selected.empty:
@@ -342,11 +346,16 @@ def main():
             entail_rate_all=("entail","mean"),
             semantic_uncertain_rate=("semantic_uncertain","mean"),
             scope_ambiguous_rate=("scope_ambiguous","mean")).reset_index()
+        cbg["entail_given_retrieved"] = (
+            cbg["entail_rate_all"]/cbg["retrieval_coverage"].replace(0,np.nan))
+        cbg["n_retrieved_claims"] = (
+            cbg["claims"]*cbg["retrieval_coverage"]).round().astype(int)
         cbg.to_csv(a.outdir/"cbg_nli_metrics.csv",index=False)
         cbg.groupby(["income_quintile","source","prompt_type","concept"]).agg(
             n_cbgs=("geoid","nunique"),
             mean_retrieval_coverage=("retrieval_coverage","mean"),
             mean_entail_all=("entail_rate_all","mean"),
+            mean_entail_given_retrieved=("entail_given_retrieved","mean"),
             mean_semantic_uncertain=("semantic_uncertain_rate","mean"),
             mean_scope_ambiguous=("scope_ambiguous_rate","mean")).reset_index().to_csv(
                 a.outdir/"ses_nli_summary.csv",index=False)
