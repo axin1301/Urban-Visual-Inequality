@@ -44,8 +44,8 @@ def test_progress_checkpoint_and_resume(tmp_path):
     status=json.loads(progress.read_text())
     assert len(records)==6
     assert status["total"]==6
-    assert status["done"]==0  # planned is not a successful inference
-    assert status["state"]=="complete"  # planning ended, not real inference
+    assert status["done"]==6  # dry-run plans, NOT actual model inference
+    assert status["state"]=="dry_run_complete"
     assert records[0]["elapsed_seconds"]>=0
     assert records[0]["finished_at_utc"]
     assert "ETA=" in first.stdout
