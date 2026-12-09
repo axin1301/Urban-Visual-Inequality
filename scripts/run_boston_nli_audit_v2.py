@@ -185,7 +185,7 @@ def main():
     config={"model_id":a.model_id,"revision":a.revision,"retriever":a.retriever_model,
             "lexical_only":a.lexical_only,"max_claims":a.max_claims,
             "top_k":a.top_k,"threshold":a.threshold,"min_sim":a.min_sim,
-            "concepts":a.concepts}
+            "concepts":a.concepts,"prepare_only":a.prepare_only}
     manifest=a.outdir/"audit_manifest.json"
     sig=signatures([a.pairs,a.results],config)
     if manifest.exists() and json.loads(manifest.read_text()) != sig:
