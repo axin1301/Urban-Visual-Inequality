@@ -136,6 +136,80 @@ def model_setup(config):
 
 
 
+STRUCTURED_CONCEPTS = (
+    "tree_canopy", "green_space", "parks_recreation", "sports_fields",
+    "playgrounds", "community_gardens", "visible_litter", "graffiti",
+    "visible_building_damage", "facade_wear", "vacant_or_open_lot",
+    "parking_presence",
+)
+STRUCTURED_STATUSES = {"present", "absent", "uncertain", "not_assessable"}
+STRUCTURED_CERTAINTIES = {"high", "medium", "low"}
+STRUCTURED_SCOPES = {"all", "most", "some", "localized", "unknown"}
+
+
+def parse_structured_output(text, condition, num_sat, num_stv):
+    """Validate all 12 concepts, image references, and a narrative, without filling gaps."""
+    expected_ids = (
+        {f"SAT_{i+1}" for i in range(num_sat)} |
+        {f"STV_{i+1}" for i in range(num_stv)}
+    )
+    stripped = (text or "").strip()
+    if stripped.startswith(chr(96) * 3):
+        stripped = stripped.strip(chr(96)).strip()
+        if stripped.lower().startswith("json"):
+            stripped = stripped[4:].strip()
+    errors = []
+    try:
+        doc = json.loads(stripped)
+    except (ValueError, TypeError) as exc:
+        return None, {"complete": False, "parse_errors": [f"invalid_json: {exc}"]}
+    if not isinstance(doc, dict):
+        return None, {"complete": False, "parse_errors": ["root_must_be_object"]}
+    if set(doc) != {"modality", "assessments", "narrative"}:
+        errors.append("top_level_keys_incorrect")
+    if doc.get("modality") != condition:
+        errors.append("modality_mismatch")
+    assessments = doc.get("assessments")
+    if not isinstance(assessments, list) or len(assessments) != len(STRUCTURED_CONCEPTS):
+        errors.append("assessment_count_not_12")
+        assessments = assessments if isinstance(assessments, list) else []
+    observed = []
+    for item in assessments:
+        if not isinstance(item, dict):
+            errors.append("assessment_not_object")
+            continue
+        if set(item) != {"concept", "status", "certainty", "scope", "image_ids", "evidence"}:
+            errors.append("assessment_keys_incorrect")
+        observed.append(item.get("concept"))
+        if item.get("status") not in STRUCTURED_STATUSES:
+            errors.append("invalid_status")
+        if item.get("certainty") not in STRUCTURED_CERTAINTIES:
+            errors.append("invalid_certainty")
+        if item.get("scope") not in STRUCTURED_SCOPES:
+            errors.append("invalid_scope")
+        image_ids = item.get("image_ids")
+        if not isinstance(image_ids, list) or any(
+            not isinstance(image_id, str) or image_id not in expected_ids
+            for image_id in (image_ids if isinstance(image_ids, list) else [])
+        ):
+            errors.append("invalid_image_ids")
+        if item.get("status") == "present" and not image_ids:
+            errors.append("present_without_image_evidence")
+        if not isinstance(item.get("evidence"), str) or not item["evidence"].strip():
+            errors.append("missing_evidence")
+    if observed != list(STRUCTURED_CONCEPTS):
+        errors.append("concept_order_or_identity_mismatch")
+    narrative = doc.get("narrative")
+    if not isinstance(narrative, str) or len(narrative.split()) < 25:
+        errors.append("narrative_missing_or_too_short")
+    return doc, {
+        "complete": not errors,
+        "parse_errors": sorted(set(errors)),
+        "concepts_found": len(observed),
+        "narrative_words": len(narrative.split()) if isinstance(narrative, str) else 0,
+    }
+
+
 STANDARDIZED_HEADINGS = (
     "Vegetation", "Built form", "Building condition", "Outdoor amenities",
     "Visible deterioration", "Variation across images",
@@ -161,10 +235,14 @@ def infer(model, processor, condition, style, sats, stvs, config):
     content=[]
     if sats:
         if condition=="FUSION": content.append({"type":"text","text":"SET A: SATELLITE"})
-        for im in sats: content.append({"type":"image","image":im})
+        for index,im in enumerate(sats,1):
+            if style=="structured": content.append({"type":"text","text":f"Attached satellite image SAT_{index}:"})
+            content.append({"type":"image","image":im})
     if stvs:
         if condition=="FUSION": content.append({"type":"text","text":"SET B: STREET VIEW"})
-        for im in stvs: content.append({"type":"image","image":im})
+        for index,im in enumerate(stvs,1):
+            if style=="structured": content.append({"type":"text","text":f"Attached street-view image STV_{index}:"})
+            content.append({"type":"image","image":im})
     content.append({"type":"text","text":(PROMPTS/f"{style}_{condition.lower()}.txt").read_text()})
     messages=[{"role":"system","content":[{"type":"text","text":(PROMPTS/"system.txt").read_text()}]},
               {"role":"user","content":content}]
@@ -200,6 +278,11 @@ def infer(model, processor, condition, style, sats, stvs, config):
         "word_count":len(text.split())}
     if style=="standardized":
         qc.update(standardized_quality(text))
+    elif style=="structured":
+        parsed,structured_qc=parse_structured_output(text,condition,len(sats),len(stvs))
+        qc.update(structured_qc)
+        if parsed is not None:
+            qc["parsed_structured"]=parsed
     else:
         qc["complete"]=bool(text)
     return text,qc
@@ -362,6 +445,8 @@ def main():
                             model,processor,t["condition"],t["prompt_type"],
                             cached_sat if t["sat_records"] else [],
                             cached_stv if t["stv_records"] else [],cfg)
+                        if t["prompt_type"]=="structured":
+                            result["structured"]=result["quality"].pop("parsed_structured",None)
                         if result["quality"]["hit_token_limit"] or not result["quality"]["complete"]:
                             result["status"]="incomplete"
                             failures+=1
