@@ -7,6 +7,7 @@ Supports old JSONL shards (counts only) and new atomic progress_*.json
 import argparse
 import json
 import time
+import re
 from pathlib import Path
 
 
@@ -56,13 +57,33 @@ def shard_stats(outdir, rank):
                     errors += 1
     except (OSError, UnicodeDecodeError) as err:
         return dict(rank=rank, mode="error", state=str(err))
-    return dict(rank=rank, mode="legacy", ok=len(successful), total=None,
+    # The old launcher logs planned shard task counts but no task durations.
+    log_path=outdir / f"worker_{rank}.log"
+    total=None
+    if log_path.is_file():
+        try:
+            log=log_path.read_text(encoding="utf-8",errors="replace")
+            plans=[int(x) for x in re.findall(r"pending=(\d+) tasks",log)]
+            if plans:
+                total=max(max(plans),len(successful))
+        except OSError:
+            pass
+    return dict(rank=rank, mode="legacy", ok=len(successful), total=total,
                 attempted=len(attempted), failures=errors, pending=None,
-                state="JSONL counts only", elapsed=None, eta=None)
+                state="legacy JSONL", elapsed=None, eta=None)
 
 
-def show(outdir):
+def show(outdir, baseline=None):
+    now=time.monotonic()
     rows = [shard_stats(outdir, rank) for rank in range(4)]
+    for r in rows:
+        if r["mode"]=="legacy" and r.get("total") is not None and baseline is not None:
+            old=baseline.get(r["rank"])
+            if old and r.get("ok",0)>old[0]:
+                delta=r["ok"]-old[0]
+                seconds=now-old[1]
+                r["eta"]=((r["total"]-r["ok"])*seconds/delta if delta and seconds>0 else None)
+                r["elapsed"]=seconds
     for row in rows:
         numerator = row.get("ok", "?")
         denominator = row.get("total")
@@ -81,8 +102,9 @@ def show(outdir):
               f"estimated wall-time remaining={elapsed(max(remaining)) if len(remaining)==4 else 'n/a'}")
         print("ETA is approximate, based on each worker's recent run average; excludes unmeasured startup costs.")
     else:
-        print("Legacy shards have no per-task timestamps, so exact ETA cannot be recovered.")
-        print("Existing completed JSONL tasks remain reusable on restart.")
+        print("Legacy ETA is estimated only after the watcher observes completed tasks increase.")
+        print("For legacy runs, elapsed reflects observation time, NOT full job runtime.")
+    return rows,now
 
 
 def main():
@@ -93,9 +115,15 @@ def main():
     args = parser.parse_args()
     if args.watch < 0:
         parser.error("--watch must be >= 0")
+    baseline={}
     while True:
-        print(f"\n== {time.strftime('%Y-%m-%d %H:%M:%S')} ==")
-        show(args.outdir)
+        print(f"\n== {time.strftime('%Y-%m-%d %H:%M:%S')} ==",flush=True)
+        rows,now=show(args.outdir,baseline)
+        for r in rows:
+            if r["mode"]=="legacy":
+                rank=r["rank"]
+                if rank not in baseline and r.get("ok") is not None:
+                    baseline[rank]=(r["ok"],now)
         if not args.watch:
             break
         time.sleep(args.watch)
