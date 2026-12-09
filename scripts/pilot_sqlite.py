@@ -323,6 +323,7 @@ def main():
         # Cache images only within a single CBG; never materialize the full city.
         previous=None
         failures=0
+        successful_run=0
         cached_sat=cached_stv=None
         with args.out.open("a",encoding="utf-8") as f:
             for i,t in enumerate(tasks,1):
@@ -356,23 +357,29 @@ def main():
                         result["traceback"]=traceback.format_exc(limit=12)
                         if failures==1:
                             print("FIRST TASK ERROR:", result["traceback"], flush=True)
+                if result["status"]=="ok":
+                    successful_run+=1
                 result["elapsed_seconds"]=round(time.monotonic()-task_start,3)
                 result["finished_at_utc"]=timestamp_utc()
                 f.write(json.dumps(result,ensure_ascii=False,default=str)+"\n")
                 f.flush()
                 avg=(time.monotonic()-inference_start)/i
                 left=len(tasks)-i
+                remaining_success=total_assigned-prior_done-successful_run
                 progress.update(
-                    state="running" if left else ("failed" if failures else "complete"),
-                    done=prior_done+i,run_done=i,pending=left,
+                    state="running" if left else ("needs_retry" if failures else "complete"),
+                    done=prior_done+successful_run,attempted=prior_done+i,
+                    run_done=i,successful_this_run=successful_run,
+                    pending=remaining_success,
                     failures_this_run=failures,
                     last_task_seconds=result["elapsed_seconds"],
                     last_status=result["status"],
                     elapsed_seconds=round(time.monotonic()-run_start,2),
-                    avg_seconds_per_task=round(avg,2),eta_seconds=round(left*avg,1))
+                    avg_seconds_per_task=round(avg,2),
+                    eta_seconds=round(left*avg,1) if left else (0 if not failures else None))
                 write_progress(args.progress_file,progress)
                 if i%args.log_every==0 or i==len(tasks):
-                    print(f"Shard={args.shard_id}: {prior_done+i}/{total_assigned} "
+                    print(f"Shard={args.shard_id}: {prior_done+successful_run}/{total_assigned} ok "
                           f"(new {i}/{len(tasks)}, errors={failures}); "
                           f"last={result['status']} {result['elapsed_seconds']:.1f}s; "
                           f"elapsed={fmt_time(progress['elapsed_seconds'])}; "
