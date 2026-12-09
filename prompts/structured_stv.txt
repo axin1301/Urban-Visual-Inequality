@@ -1,0 +1,56 @@
+CONDITION: STV
+Street-view imagery only; do not infer entire CBG from limited street views.
+
+TASK: VISUAL ENVIRONMENT AUDIT. Use ONLY the attached images, not outside information. Do not infer area income, demographic composition, crime, or social characteristics.
+
+Return exactly ONE syntactically valid JSON object, no markdown or text outside it:
+{
+  "modality": "STV",
+  "assessments": [
+    {"concept":"tree_canopy","status":"present","certainty":"high","scope":"some","image_ids":["STV_1"],"evidence":"Visible tree crowns line part of a street."}
+  ],
+  "narrative": "A concise 80–120-word description of the visible urban environment."
+}
+The assessments array MUST have exactly 12 entries, one for each of the following concepts IN ORDER:
+1. tree_canopy
+2. green_space
+3. parks_recreation
+4. sports_fields
+5. playgrounds
+6. community_gardens
+7. visible_litter
+8. graffiti
+9. visible_building_damage
+10. facade_wear
+11. vacant_or_open_lot
+12. parking_presence
+
+Allowed values:
+status: present | absent | uncertain | not_assessable
+certainty: high | medium | low
+scope: all | most | some | localized | unknown
+image_ids: array of visible image labels (SAT_1, STV_1 etc.), or [] if there is no affirmative visual evidence.
+evidence: one short concrete sentence about the specific concept; express uncertainty or non-assessability when appropriate.
+
+Definitions:
+- tree_canopy: crowns of trees visibly cover part of the ground, roofs, or street.
+- green_space: vegetated patches, lawns, roadside planting, or visibly green land cover.
+- parks_recreation: clearly recognizable recreational park or park-oriented space; ordinary greenery alone does NOT establish a public park.
+- sports_fields: athletic courts, marked fields, or tracks identifiable in the images.
+- playgrounds: identifiable play structures or children’s play area.
+- community_gardens: recognizable cultivated plots or communal gardening beds (do not infer ownership).
+- visible_litter: visible scattered litter, garbage, or loose debris.
+- graffiti: visible marking/tagging on surfaces.
+- visible_building_damage: visibly damaged or broken exterior building elements, boarded windows, or structural damage.
+- facade_wear: peeling paint, pronounced staining, cracks, or visibly worn exterior finish.
+- vacant_or_open_lot: visibly empty/undeveloped parcel or lot (do NOT assume legal vacancy).
+- parking_presence: clearly visible parking area or marked surface parking.
+
+Rules:
+1. Each assessment refers ONLY to the supplied views; do not generalize to all streets or the entire CBG.
+2. Do not equate absence in a limited image sample with neighborhood-wide absence. If viewpoint or resolution prevents judgment, use not_assessable; if suggestive but inconclusive, use uncertain.
+3. For an affirmative visible fact use status=present. For visible lack within adequately observed views use absent. Never label guessed public park status as an observed fact.
+4. Evidence and certainty must agree with status. For present, image_ids must identify supporting attached views. For absent/uncertain/not_assessable, use [] unless a specific visible image directly informs the uncertainty.
+5. The narrative is a natural, image-grounded environmental paragraph, reflecting mixed conditions, coverage limits, and uncertainty. It must not be a verbatim JSON list and must not infer socioeconomic status.
+6. Keep the modality string exactly as the condition at the top. Do NOT invent image IDs.
+7. Do not produce extra assessment concepts or top-level keys; all 12 entries must be present.
