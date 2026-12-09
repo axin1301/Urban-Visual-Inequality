@@ -222,6 +222,31 @@ def write_progress(path, payload):
         fh.write('\n')
     os.replace(temp,path)
 
+def load_completed(path, dry_run):
+    """Recover successful tasks; discard only a torn final JSONL line."""
+    done=set()
+    if not path.exists(): return done
+    with path.open("r+b") as fh:
+        fh.seek(0,2)
+        size=fh.tell()
+        fh.seek(0)
+        while True:
+            offset=fh.tell()
+            line=fh.readline()
+            if not line: break
+            if not line.strip(): continue
+            try:
+                obj=json.loads(line)
+            except (ValueError,UnicodeDecodeError) as err:
+                if fh.tell()==size and not line.endswith(b"\n"):
+                    fh.truncate(offset)
+                    print(f"Recovered interrupted final JSONL line at offset={offset}",flush=True)
+                    break
+                raise RuntimeError(f"Corrupt checkpoint at byte {offset} in {path}") from err
+            if obj.get("status")=="ok" or (dry_run and obj.get("status")=="planned"):
+                done.add(obj["key"])
+    return done
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--city",required=True,help="Exact city_name, e.g. 'Boston city'")
@@ -246,15 +271,8 @@ def main():
     if args.num_shards<1 or not 0<=args.shard_id<args.num_shards:
         p.error("Require num-shards >= 1 and 0 <= shard-id < num-shards")
     args.out.parent.mkdir(parents=True,exist_ok=True)
-    # Resume ONLY successful tasks. Different config uses separate output paths.
-    completed=set()
-    if args.out.exists():
-        with args.out.open(encoding="utf-8") as fh:
-            for line in fh:
-                if line.strip():
-                    obj=json.loads(line)
-                    if obj.get("status")=="ok" or (args.dry_run and obj.get("status")=="planned"):
-                        completed.add(obj["key"])
+    # One writer per shard; never resume while the original worker is active.
+    completed=load_completed(args.out,args.dry_run)
     with closing(connect_ro(args.sat_db)) as sat_db, closing(connect_ro(args.stv_db)) as stv_db:
         cbgs=list(all_cbgs(sat_db,stv_db,args.city,args.lookup))
         if args.cbg_list:
