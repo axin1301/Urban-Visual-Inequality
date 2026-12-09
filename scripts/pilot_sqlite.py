@@ -7,6 +7,9 @@ import json
 import random
 import re
 import sqlite3
+import time
+import os
+from datetime import datetime, timezone
 import traceback
 from contextlib import closing
 from io import BytesIO
@@ -202,6 +205,23 @@ def infer(model, processor, condition, style, sats, stvs, config):
     return text,qc
 
 
+def timestamp_utc():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+def fmt_time(seconds):
+    if seconds is None: return 'unknown'
+    sec=max(0,round(seconds))
+    return f'{sec//3600:02d}:{(sec//60)%60:02d}:{sec%60:02d}'
+
+def write_progress(path, payload):
+    if path is None: return
+    path.parent.mkdir(parents=True,exist_ok=True)
+    temp=path.with_name(path.name+f'.{os.getpid()}.tmp')
+    with temp.open('w',encoding='utf-8') as fh:
+        json.dump({'updated_at_utc': timestamp_utc(), **payload},fh)
+        fh.write('\n')
+    os.replace(temp,path)
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--city",required=True,help="Exact city_name, e.g. 'Boston city'")
@@ -217,7 +237,11 @@ def main():
     p.add_argument("--num-shards",type=int,default=1,help="Number of independent CBG workers")
     p.add_argument("--shard-id",type=int,default=0,help="Worker index, from 0 to num-shards-1")
     p.add_argument("--dry-run",action="store_true",help="Do not fetch BLOBs or load a model")
+    p.add_argument("--progress-file",type=Path,help="Atomic JSON progress including ETA")
+    p.add_argument("--log-every",type=int,default=10)
     args=p.parse_args()
+    if args.log_every<1: p.error("--log-every must be >=1")
+    run_start=time.monotonic()
     cfg=json.loads(args.config.read_text())
     if args.num_shards<1 or not 0<=args.shard_id<args.num_shards:
         p.error("Require num-shards >= 1 and 0 <= shard-id < num-shards")
@@ -243,7 +267,10 @@ def main():
         # Metadata only: candidate IDs are cheap, and images remain in SQLite.
         tasks=[]
         eligible=0
+        total_assigned=0
         for geoid in cbgs:
+            if args.cbg_list and args.max_cbgs==0 and shard_for_geoid(geoid,args.num_shards)!=args.shard_id:
+                continue
             sat=sat_candidates(sat_db,args.city,geoid,args.year)
             stv=stv_candidates(stv_db,args.city,geoid,args.year)
             if args.paired_only and (not sat or not stv):
@@ -264,6 +291,7 @@ def main():
                     continue
                 for style in cfg["prompts"]:
                     key=f"{args.city}|{geoid}|{args.year}|{condition}|{style}"
+                    total_assigned+=1
                     if key not in completed:
                         tasks.append(dict(key=key,city=args.city,geoid=geoid,
                                           year_filter=args.year,condition=condition,
