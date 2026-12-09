@@ -61,7 +61,20 @@ def pick_cases(path, texts, limit):
             rows.append(row)
     rows.sort(key=lambda r: (r["source_mention"] != "affirmed", r["geoid"],
                              r["source_dimension"], r["concept"]))
-    groups = {src: [r for r in rows if r["source"] == src] for src in ("SAT", "STV")}
+    # Round-robin across CBGs within each source before taking multiple
+    # concepts from the same CBG; alternate SAT/STV as well.
+    groups = {}
+    for src in ("SAT", "STV"):
+        buckets = {}
+        for row in rows:
+            if row["source"] == src:
+                buckets.setdefault(str(row["geoid"]), []).append(row)
+        spread = []
+        while any(buckets.values()):
+            for geoid in sorted(buckets):
+                if buckets[geoid]:
+                    spread.append(buckets[geoid].pop(0))
+        groups[src] = spread
     selected = []
     while any(groups.values()) and (limit == 0 or len(selected) < limit):
         for src in ("SAT", "STV"):
