@@ -5,4 +5,4 @@ Inspect satellite images (SET A) and street-view images (SET B) of the same cens
 4. Outdoor amenities:
 5. Visible deterioration:
 6. Variation across images:
-Only describe directly visible physical environments, not socioeconomic status, inferred building functions, or conditions outside sampled images. Avoid lengthy enumerations of roads or transport. Finish all six items, including item 6.
+Only describe directly visible physical environments, not socioeconomic status, inferred building functions, or conditions outside sampled images. For item 3, satellite views normally cannot establish building upkeep; use clearly visible street-level details if present, and avoid declaring an entire community well maintained. For item 4, report only recreational, green-space, or public gathering amenities, not routine traffic infrastructure. For item 5, describe only discernible physical deterioration, never treating an absence of visible defects as proof of good conditions. Avoid lengthy enumerations of roads or transport. Finish all six items, including item 6.
