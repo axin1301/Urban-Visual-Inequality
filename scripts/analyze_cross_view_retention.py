@@ -74,10 +74,10 @@ def concept_mentions(text):
             preceding = text[max(0, match.start() - 115):match.start()]
             preceding = re.split(r"[.;\n]|\b(?:but|however|although|while|whereas)\b", preceding, flags=re.I)[-1]
             following = text[match.end():match.end() + 55]
-            following = re.split(r"[.;\\n]|\\b(?:but|however|although|while|whereas)\\b", following, flags=re.I)[0]
+            following = re.split(r"[.;\n]|\b(?:but|however|although|while|whereas)\b", following, flags=re.I)[0]
             trailing_negation = re.match(
-                r"(?i)^\\s*(?:are|is|were|was)?\\s*(?:not|never)\\s+"
-                r"(?:clearly\\s+)?(?:visible|identified|identifiable|discernible|present|shown|observed)\\b",
+                r"(?i)^\s*(?:are|is|were|was)?\s*(?:not|never)\s+"
+                r"(?:clearly\s+)?(?:visible|identified|identifiable|discernible|present|shown|observed)\b",
                 following)
             if NEGATION_RE.search(preceding) or trailing_negation:
                 labels.append("negated")
