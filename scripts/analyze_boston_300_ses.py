@@ -174,6 +174,33 @@ def main():
     pd.DataFrame(concepts,columns=["income_quintile","condition","prompt_type",
                                    "concept","n_cbgs","affirmed_rate","mentioned_rate"]).to_csv(
         args.outdir/"concepts_by_income.csv",index=False)
+    # Exploratory SES gradients on complete-case CBGs only. Unit: CBG, not text sentences.
+    gradient_rows=[]
+    rng=np.random.default_rng(42)
+    for (condition,style),sub in mc.groupby(["condition","prompt_type"],observed=True):
+        q1=sub[sub.income_quintile==1]
+        q5=sub[sub.income_quintile==5]
+        for metric in ("word_count","n_mentioned_concepts",
+                       "mentioned_trees","mentioned_green_space",
+                       "mentioned_sports_fields","mentioned_playgrounds"):
+            a=q1[metric].dropna().to_numpy(dtype=float)
+            b=q5[metric].dropna().to_numpy(dtype=float)
+            if not len(a) or not len(b):
+                continue
+            diff=float(b.mean()-a.mean())
+            boots=np.array([rng.choice(b,len(b),replace=True).mean()-
+                            rng.choice(a,len(a),replace=True).mean()
+                            for _ in range(1000)])
+            low,high=np.quantile(boots,[0.025,0.975])
+            gradient_rows.append(dict(condition=condition,prompt_type=style,metric=metric,
+                                      n_q1=len(a),n_q5=len(b),
+                                      q1_mean=float(a.mean()),q5_mean=float(b.mean()),
+                                      q5_minus_q1=diff,bootstrap_ci_low=float(low),
+                                      bootstrap_ci_high=float(high)))
+    pd.DataFrame(gradient_rows,columns=["condition","prompt_type","metric","n_q1","n_q5",
+                                        "q1_mean","q5_mean","q5_minus_q1",
+                                        "bootstrap_ci_low","bootstrap_ci_high"]).to_csv(
+        args.outdir/"q5_minus_q1_exploratory.csv",index=False)
     modality_comparison=[]
     for style in STYLES:
         sub=mc[mc.prompt_type==style]
@@ -201,6 +228,7 @@ def main():
         "missing_task_count":len(missing),
         "warnings":[
             "All indicators are properties of generated LANGUAGE, not verified visual facts.",
+            "Bootstrap intervals are descriptive, unadjusted, and not spatially independent or multiple-testing corrected.",
             "Concept extraction is exploratory and lexical; false positives/negation scope remain possible.",
             "No image-grounding reference, so lexical nonretention does not establish true omission.",
             "Within-city SES quintiles come from original sample; this is a balanced STRATIFIED sample, not the entire city.",
