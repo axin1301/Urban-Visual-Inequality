@@ -236,12 +236,12 @@ def infer(model, processor, condition, style, sats, stvs, config):
     if sats:
         if condition=="FUSION": content.append({"type":"text","text":"SET A: SATELLITE"})
         for index,im in enumerate(sats,1):
-            if style=="structured": content.append({"type":"text","text":f"Attached satellite image SAT_{index}:"})
+            if style.startswith("structured"): content.append({"type":"text","text":f"Attached satellite image SAT_{index}:"})
             content.append({"type":"image","image":im})
     if stvs:
         if condition=="FUSION": content.append({"type":"text","text":"SET B: STREET VIEW"})
         for index,im in enumerate(stvs,1):
-            if style=="structured": content.append({"type":"text","text":f"Attached street-view image STV_{index}:"})
+            if style.startswith("structured"): content.append({"type":"text","text":f"Attached street-view image STV_{index}:"})
             content.append({"type":"image","image":im})
     content.append({"type":"text","text":(PROMPTS/f"{style}_{condition.lower()}.txt").read_text()})
     messages=[{"role":"system","content":[{"type":"text","text":(PROMPTS/"system.txt").read_text()}]},
@@ -278,7 +278,7 @@ def infer(model, processor, condition, style, sats, stvs, config):
         "word_count":len(text.split())}
     if style=="standardized":
         qc.update(standardized_quality(text))
-    elif style=="structured":
+    elif style.startswith("structured"):
         parsed,structured_qc=parse_structured_output(text,condition,len(sats),len(stvs))
         qc.update(structured_qc)
         if parsed is not None:
@@ -445,7 +445,7 @@ def main():
                             model,processor,t["condition"],t["prompt_type"],
                             cached_sat if t["sat_records"] else [],
                             cached_stv if t["stv_records"] else [],cfg)
-                        if t["prompt_type"]=="structured":
+                        if t["prompt_type"].startswith("structured"):
                             result["structured"]=result["quality"].pop("parsed_structured",None)
                         if result["quality"]["hit_token_limit"] or not result["quality"]["complete"]:
                             result["status"]="incomplete"
