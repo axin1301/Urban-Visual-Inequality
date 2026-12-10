@@ -83,7 +83,7 @@ def read_pool(lookup, cities, sample):
         pool = selected
     if not pool:
         raise ValueError("No CBGs selected")
-    return sorted(pool)
+    return sorted(pool, key=lambda pair: (pair[0], pair[1][:2], pair[1]))
 
 
 def location(city, geoid):
@@ -384,6 +384,8 @@ def run(args, cfg, pool, cf_pool, signature, done):
     counts = dict(assigned_cbgs=0, missing_sat=0, missing_stv=0, paired_cbgs=0,
                   tasks=0, prior_done=0, ok=0, invalid_output=0, error=0, planned=0)
     model = processor = None
+    # Identical deterministic text-only prompts need one inference per location per worker.
+    text_cache = {}
     coverage_path = args.out.with_suffix(args.out.suffix + ".coverage.csv")
     # Coverage is rewritten deterministically on resume, including excluded CBGs.
     # Limit applies to paired CBGs after scanning a whole city's candidates.
@@ -392,7 +394,7 @@ def run(args, cfg, pool, cf_pool, signature, done):
          args.out.open("a", encoding="utf-8") as out, coverage_path.open("w", newline="", encoding="utf-8") as cover:
         writer = csv.DictWriter(cover, fieldnames=["city", "geoid", "sat_candidates", "stv_candidates", "paired", "selected"])
         writer.writeheader()
-        for city, memberships in groupby(pool, key=lambda x: x[0]):
+        for (city, state), memberships in groupby(pool, key=lambda x: (x[0], x[1][:2])):
             candidates = {}
             rows = []
             for _, geoid in memberships:
@@ -403,7 +405,7 @@ def run(args, cfg, pool, cf_pool, signature, done):
                 rows.append((geoid, len(sat), len(stv)))
                 if sat and stv:
                     candidates[geoid] = select_records(sat, stv, geoid, cfg)
-            selected = set(sample_ids(candidates, args.max_cbgs_per_city, cfg["seed"], city + ":CBGS")
+            selected = set(sample_ids(candidates, args.max_cbgs_per_city, cfg["seed"], city + ":" + state + ":CBGS")
                            if args.max_cbgs_per_city else candidates)
             for geoid, ns, nv in rows:
                 if shard_for_geoid(geoid, args.num_shards) != args.shard_id:
@@ -426,7 +428,8 @@ def run(args, cfg, pool, cf_pool, signature, done):
                         counts["prior_done"] += 1
                         continue
                     result = {**job, "model_id": cfg["model_id"], "run_signature": signature,
-                              "prompt_version": VERSION, "timestamp_utc": timestamp_utc()}
+                              "prompt_version": VERSION, "timestamp_utc": timestamp_utc(),
+                              "supplied_prompt": prompt_text(job)}
                     tick = time.monotonic()
                     if args.dry_run:
                         result["status"] = "planned"
@@ -444,10 +447,18 @@ def run(args, cfg, pool, cf_pool, signature, done):
                                 return result_images
                             a = images("SAT", job["sat_records"], sat_db)
                             b = images("STV", job["stv_records"], stv_db)
-                            text, qc = generate(model, processor, job, a, b, cfg)
+                            cache_key = job["supplied_location"] if job["condition"] == "TEXT" else None
+                            reused = cache_key is not None and cache_key in text_cache
+                            if reused:
+                                text, qc = text_cache[cache_key]
+                            else:
+                                text, qc = generate(model, processor, job, a, b, cfg)
+                                if cache_key is not None:
+                                    text_cache[cache_key] = (text, qc)
                             parsed, errors = parse_output(text, job)
                             if qc["hit_token_limit"]:
                                 errors.append("token_limit")
+                            result["geo_only_cached"] = reused
                             result.update(text=text, parsed=parsed, qc={**qc, "parse_errors": errors},
                                           status="invalid_output" if errors else "ok",
                                           model_revision=getattr(model.config, "_commit_hash", None))
