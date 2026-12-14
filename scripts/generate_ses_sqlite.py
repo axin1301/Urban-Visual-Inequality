@@ -51,6 +51,26 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def normalize_geoid(value):
+    """Restore a single leading zero lost by numeric CSV/SQLite exports."""
+    raw = value.strip()
+    if not re.fullmatch(r"[0-9]{11,12}", raw):
+        raise ValueError(f"Invalid CBG GEOID: {raw!r}")
+    geoid = raw.zfill(12)
+    if geoid[:2] not in STATE:
+        raise ValueError(f"Invalid CBG state FIPS: {raw!r}")
+    return geoid
+
+
+def lookup_candidates(query, db, city, geoid, year):
+    """Accept padded and legacy unpadded SQLite CBG codes, without modifying DBs."""
+    records = query(db, city, geoid, year)
+    if geoid.startswith("0"):
+        records += query(db, city, geoid[1:], year)
+    # Numeric SQLite columns may match both queries. Keep each distinct record once.
+    return list({digest(record): record for record in records}.values())
+
+
 def read_pool(lookup, cities, sample):
     """Reuse the existing lookup schema; permit a global SES-stratified sample."""
     pool = set()
@@ -62,8 +82,12 @@ def read_pool(lookup, cities, sample):
             city, geoid = row["City Name"].strip(), row["CBG Code"].strip()
             if cities and city not in cities:
                 continue
-            if not city or not re.fullmatch(r"\d{12}", geoid) or geoid[:2] not in STATE:
-                raise ValueError(f"Invalid lookup membership: {city!r}, {geoid!r}")
+            if not city:
+                raise ValueError(f"Empty city name for CBG {geoid!r}")
+            try:
+                geoid = normalize_geoid(geoid)
+            except ValueError as exc:
+                raise ValueError(f"Invalid lookup membership: {city!r}, {geoid!r}") from exc
             pool.add((city, geoid))
     if cities and set(cities) != {city for city, _ in pool}:
         raise ValueError(f"Missing lookup cities: {set(cities) - {city for city, _ in pool}}")
@@ -74,7 +98,7 @@ def read_pool(lookup, cities, sample):
             if not {"city", "geoid"}.issubset(reader.fieldnames or []):
                 raise ValueError("Sample CSV requires city and geoid columns")
             for row in reader:
-                pair = (row["city"].strip(), row["geoid"].strip())
+                pair = (row["city"].strip(), normalize_geoid(row["geoid"]))
                 if pair in selected:
                     raise ValueError(f"Duplicate sample membership: {pair}")
                 selected.add(pair)
@@ -349,8 +373,11 @@ def main():
         if not isinstance(cfg.get(k), int) or cfg[k] < 1:
             p.error(f"Config {k} must be a positive integer")
     pool = read_pool(args.lookup, args.city, args.cbg_list)
-    all_locations = {location(c, g) for c, g in read_pool(args.lookup, None, None)}
-    cf_pool = read_cf(args.cf_locations, all_locations)
+    # Only scan the full city lookup when validating counterfactual locations.
+    cf_pool = []
+    if args.cf_locations:
+        all_locations = {location(c, g) for c, g in read_pool(args.lookup, None, None)}
+        cf_pool = read_cf(args.cf_locations, all_locations)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     # A separate output for every shard, and no concurrent writers to one output.
     with args.out.with_suffix(args.out.suffix + ".lock").open("a") as lock:
@@ -400,8 +427,8 @@ def run(args, cfg, pool, cf_pool, signature, done):
             for _, geoid in memberships:
                 if not args.max_cbgs_per_city and shard_for_geoid(geoid, args.num_shards) != args.shard_id:
                     continue
-                sat = sat_candidates(sat_db, city, geoid, args.year)
-                stv = stv_candidates(stv_db, city, geoid, args.year)
+                sat = lookup_candidates(sat_candidates, sat_db, city, geoid, args.year)
+                stv = lookup_candidates(stv_candidates, stv_db, city, geoid, args.year)
                 rows.append((geoid, len(sat), len(stv)))
                 if sat and stv:
                     candidates[geoid] = select_records(sat, stv, geoid, cfg)
