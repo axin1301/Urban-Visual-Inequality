@@ -58,6 +58,13 @@ class TestSESAudit(unittest.TestCase):
         doc["estimates"]["poverty_rate_pct"] = True
         self.assertIn("invalid_value:poverty_rate_pct", parse_output(json.dumps(doc), j)[1])
 
+    def test_compact_evidence_prompt(self):
+        job = next(j for j in self.jobs() if j["task"] == "evidence")
+        prompt = prompt_text(job)
+        self.assertIn("at most 5 observations total", prompt)
+        self.assertIn("do NOT describe every image separately", prompt)
+        self.assertIn("at most 18 words", prompt)
+
     def test_evidence_image_reference(self):
         j = next(j for j in self.jobs() if j["task"] == "evidence" and j["condition"] == "SAT")
         doc = {"observations": [{"image_ids": ["SAT_1"], "description": "Visible roads."}],
