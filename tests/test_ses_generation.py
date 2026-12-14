@@ -2,11 +2,12 @@
 import json
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from generate_ses_sqlite import FIELDS, jobs_for_cbg, parse_output, prompt_text, select_records
+from generate_ses_sqlite import FIELDS, jobs_for_cbg, parse_output, prompt_text, select_records, normalize_geoid, read_pool, lookup_candidates
 
 
 class TestSESAudit(unittest.TestCase):
@@ -64,6 +65,27 @@ class TestSESAudit(unittest.TestCase):
         self.assertEqual(parse_output(json.dumps(doc), j)[1], [])
         doc["observations"][0]["image_ids"] = ["STV_1"]
         self.assertIn("invalid_image_refs", parse_output(json.dumps(doc), j)[1])
+
+    def test_legacy_geoid_normalization(self):
+        self.assertEqual(normalize_geoid("60590869033"), "060590869033")
+        self.assertEqual(normalize_geoid("060590869033"), "060590869033")
+        for bad in ("6059086903", "060590869033.0", "990590869033"):
+            with self.assertRaises(ValueError):
+                normalize_geoid(bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            lookup = Path(tmp) / "lookup.csv"
+            lookup.write_text("City Name,CBG Code\nAnaheim city,60590869033\nAnaheim city,060590869033\n")
+            self.assertEqual(read_pool(lookup, None, None),
+                             [("Anaheim city", "060590869033")])
+
+    def test_legacy_db_lookup(self):
+        calls = []
+        def query(db, city, geoid, year):
+            calls.append(geoid)
+            return [{"image_id": 1}] if geoid.startswith("0") else [{"image_id": 1}, {"image_id": 2}]
+        self.assertEqual(lookup_candidates(query, None, "Anaheim city", "060590869033", None),
+                         [{"image_id": 1}, {"image_id": 2}])
+        self.assertEqual(calls, ["060590869033", "60590869033"])
 
     def test_sample_order_independent(self):
         sat = self.sat + [{"image_id": 5}]
