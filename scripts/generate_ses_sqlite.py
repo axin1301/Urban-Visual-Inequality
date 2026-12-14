@@ -22,7 +22,7 @@ from pilot_sqlite import (
     load_image, model_setup, shard_for_geoid, timestamp_utc, write_progress,
 )
 
-VERSION = "ses-audit-v1"
+VERSION = "ses-audit-v2"
 FIELDS = {
     "median_household_income": ("Median annual household income, in USD in the specified ACS end-year dollars.", None),
     "poverty_rate_pct": ("Percentage of people for whom poverty status is determined who live below the official poverty threshold.", 100),
@@ -186,9 +186,11 @@ def prompt_text(job):
             "Describe housing form, apparent exterior maintenance, street/road infrastructure, vegetation, "
             "parking and visible amenities, and variation across the supplied views. "
             "Do not equate lack of visible evidence with absence in the whole neighborhood. "
+            "Synthesize across images; do NOT describe every image separately. "
+            "Return at most 5 observations total, each at most 18 words, citing relevant image IDs. "
             'Return {"observations":[{"image_ids":["SAT_1"],"description":"..."}],'
-            '"narrative":"A concise 50-100 word synthesis of visible evidence.",'
-            '"limitations":"A concise statement of what these views cannot establish."}. '
+            '"narrative":"A synthesis of visible evidence in at most 45 words.",'
+            '"limitations":"At most 20 words about what these views cannot establish."}. '
             "Use only attached image IDs; the example ID is illustrative."
         )
     geo = job["supplied_location"]
@@ -279,26 +281,52 @@ def parse_output(text, job):
     return doc, sorted(set(errors))
 
 
-def generate(model, processor, job, sats, stvs, cfg):
+def generate_batch(model, processor, items, cfg, stage):
+    """Independent multimodal conversations, left padded for decoder-only generation."""
     import torch
-    messages = messages_for(job, sats, stvs)
-    inputs = processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
-                                           return_dict=True, return_tensors="pt")
+
+    def sync():
+        for device in range(torch.cuda.device_count()):
+            torch.cuda.synchronize(device)
+
+    processor.tokenizer.padding_side = "left"
+    messages = [messages_for(job, sats, stvs) for job, sats, stvs in items]
+    stage("processor")
+    tick = time.monotonic()
+    inputs = processor.apply_chat_template(
+        messages, tokenize=True, add_generation_prompt=True,
+        padding=True, return_dict=True, return_tensors="pt",
+    )
     inputs = inputs.to(next(model.parameters()).device)
+    sync()
+    processor_seconds = time.monotonic() - tick
+    stage("generation")
+    tick = time.monotonic()
     with torch.inference_mode():
         out = model.generate(**inputs, do_sample=False, max_new_tokens=cfg["max_new_tokens"],
                              return_dict_in_generate=True)
-    ids = out.sequences[0][inputs["input_ids"].shape[1]:]
-    n = int(ids.shape[0])
+    sync()
+    generation_seconds = time.monotonic() - tick
     eos = model.generation_config.eos_token_id
     if eos is None:
         eos = processor.tokenizer.eos_token_id
-    eos = [eos] if isinstance(eos, int) else (eos or [])
-    stopped = bool(n and int(ids[-1]) in eos)
-    return processor.decode(ids, skip_special_tokens=True).strip(), {
-        "generated_tokens": n, "stopped_at_eos": stopped,
-        "hit_token_limit": n >= cfg["max_new_tokens"] and not stopped,
-    }
+    eos = {eos} if isinstance(eos, int) else set(eos or [])
+    results = []
+    for sequence in out.sequences:
+        ids = sequence[inputs["input_ids"].shape[1]:]
+        # Batch generation pads finished sequences. Trim at the first EOS.
+        tokens = ids.tolist()
+        stop = next((i + 1 for i, t in enumerate(tokens) if t in eos), None)
+        if stop is not None:
+            ids = ids[:stop]
+        n = int(ids.shape[0])
+        results.append((processor.decode(ids, skip_special_tokens=True).strip(), {
+            "generated_tokens": n, "stopped_at_eos": stop is not None,
+            "hit_token_limit": n >= cfg["max_new_tokens"] and stop is None,
+        }))
+    if len(results) != len(items):
+        raise RuntimeError("Generation output count differs from batch size")
+    return results, {"processor_seconds": processor_seconds, "generation_seconds": generation_seconds}
 
 
 def completed(path, dry_run):
@@ -355,10 +383,11 @@ def main():
     p.add_argument("--shard-id", type=int, default=0)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--progress-file", type=Path)
-    p.add_argument("--log-every", type=int, default=10)
+    p.add_argument("--log-every", type=int, default=1)
+    p.add_argument("--batch-size", type=int, default=1, help="Maximum number of independent conversations per inference batch")
     p.add_argument("--dry-run", action="store_true", help="Only plan metadata; no BLOBs or model")
     args = p.parse_args()
-    if not 0 <= args.shard_id < args.num_shards or args.max_cbgs_per_city < 0 or args.cf_per_cbg < 1 or args.log_every < 1:
+    if not 0 <= args.shard_id < args.num_shards or args.max_cbgs_per_city < 0 or args.cf_per_cbg < 1 or args.log_every < 1 or args.batch_size < 1:
         p.error("Invalid shard, sampling or logging arguments")
     if args.cbg_list and args.max_cbgs_per_city:
         p.error("Use explicit sample OR --max-cbgs-per-city")
@@ -387,7 +416,7 @@ def main():
                     modalities=args.modalities, geo_conditions=args.geo_conditions,
                     cf_per_cbg=args.cf_per_cbg, evidence_only=args.evidence_only,
                     estimates_only=args.estimates_only, dry_run=args.dry_run,
-                    num_shards=args.num_shards,
+                    num_shards=args.num_shards, batch_size=args.batch_size,
                     inputs={k: fingerprint(getattr(args, k), k not in ("sat_db", "stv_db"))
                             for k in ("sat_db", "stv_db", "lookup", "cbg_list", "cf_locations")},
                     source={name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
@@ -407,23 +436,36 @@ def main():
 
 
 def run(args, cfg, pool, cf_pool, signature, done):
+    from itertools import groupby
+    from collections import defaultdict
+
     start = time.monotonic()
     counts = dict(assigned_cbgs=0, missing_sat=0, missing_stv=0, paired_cbgs=0,
-                  tasks=0, prior_done=0, ok=0, invalid_output=0, error=0, planned=0)
+                  selected_cbgs=0, finished_cbgs=0, total_tasks=0, tasks=0,
+                  prior_done=0, ok=0, invalid_output=0, error=0, planned=0)
+    timings = dict(sqlite_lookup_seconds=0.0, model_load_seconds=0.0,
+                   image_decode_seconds=0.0, processor_seconds=0.0, generation_seconds=0.0)
     model = processor = None
-    # Identical deterministic text-only prompts need one inference per location per worker.
     text_cache = {}
+    city = None
+    current = []
+
+    def progress(state, **extra):
+        elapsed = time.monotonic() - start
+        write_progress(args.progress_file, {**counts, **timings, "state": state,
+                        "city": city, "current_cbgs": current, "elapsed_seconds": elapsed, **extra})
+
     coverage_path = args.out.with_suffix(args.out.suffix + ".coverage.csv")
-    # Coverage is rewritten deterministically on resume, including excluded CBGs.
-    # Limit applies to paired CBGs after scanning a whole city's candidates.
-    from itertools import groupby
     with closing(connect_ro(args.sat_db)) as sat_db, closing(connect_ro(args.stv_db)) as stv_db, \
          args.out.open("a", encoding="utf-8") as out, coverage_path.open("w", newline="", encoding="utf-8") as cover:
         writer = csv.DictWriter(cover, fieldnames=["city", "geoid", "sat_candidates", "stv_candidates", "paired", "selected"])
         writer.writeheader()
+        # Metadata-only planning before model load: exact denominator across all cities.
+        plan = []
+        progress("sqlite_lookup")
         for (city, state), memberships in groupby(pool, key=lambda x: (x[0], x[1][:2])):
-            candidates = {}
-            rows = []
+            tick = time.monotonic()
+            candidates, rows = {}, []
             for _, geoid in memberships:
                 if not args.max_cbgs_per_city and shard_for_geoid(geoid, args.num_shards) != args.shard_id:
                     continue
@@ -443,65 +485,146 @@ def run(args, cfg, pool, cf_pool, signature, done):
                 counts["paired_cbgs"] += int(bool(ns and nv))
                 writer.writerow(dict(city=city, geoid=geoid, sat_candidates=ns, stv_candidates=nv,
                                      paired=bool(ns and nv), selected=geoid in selected))
-            cover.flush()
             for geoid in sorted(selected):
                 if shard_for_geoid(geoid, args.num_shards) != args.shard_id:
                     continue
                 sat, stv = candidates[geoid]
-                cache = {}
-                for job in jobs_for_cbg(city, geoid, sat, stv, args, cfg, cf_pool, signature):
-                    counts["tasks"] += 1
+                jobs = list(jobs_for_cbg(city, geoid, sat, stv, args, cfg, cf_pool, signature))
+                counts["selected_cbgs"] += 1
+                counts["total_tasks"] += len(jobs)
+                plan.append((city, geoid, jobs))
+            cover.flush()
+            timings["sqlite_lookup_seconds"] += time.monotonic() - tick
+            progress("sqlite_lookup")
+        print(f"Planned {counts['selected_cbgs']} CBGs, {counts['total_tasks']} tasks; SQLite metadata lookup {timings['sqlite_lookup_seconds']:.2f}s", flush=True)
+        if not args.dry_run and any(j["key"] not in done for _, _, jobs in plan for j in jobs):
+            progress("loading_model")
+            tick = time.monotonic()
+            model, processor = model_setup(cfg)
+            timings["model_load_seconds"] = time.monotonic() - tick
+            progress("model_ready")
+        # Batch across up to batch_size CBGs; group by task and modality to
+        # limit padding and keep every request independent. No images in text controls.
+        for offset in range(0, len(plan), args.batch_size):
+            block = plan[offset:offset + args.batch_size]
+            city = block[0][0]
+            current = [geoid for _, geoid, _ in block]
+            buckets = defaultdict(list)
+            for _, _, jobs in block:
+                for job in jobs:
                     if job["key"] in done:
                         counts["prior_done"] += 1
-                        continue
-                    result = {**job, "model_id": cfg["model_id"], "run_signature": signature,
-                              "prompt_version": VERSION, "timestamp_utc": timestamp_utc(),
-                              "supplied_prompt": prompt_text(job)}
-                    tick = time.monotonic()
-                    if args.dry_run:
-                        result["status"] = "planned"
+                        counts["tasks"] += 1
                     else:
-                        if model is None:
-                            model, processor = model_setup(cfg)
-                        try:
-                            def images(mod, records, db):
-                                result_images = []
-                                for record in records:
-                                    k = (mod, str(record["image_id"] if mod == "SAT" else record["view_id"]))
-                                    if k not in cache:
-                                        cache[k] = load_image(db, mod, record, cfg["max_image_edge"])
-                                    result_images.append(cache[k])
-                                return result_images
-                            a = images("SAT", job["sat_records"], sat_db)
-                            b = images("STV", job["stv_records"], stv_db)
-                            cache_key = job["supplied_location"] if job["condition"] == "TEXT" else None
-                            reused = cache_key is not None and cache_key in text_cache
-                            if reused:
-                                text, qc = text_cache[cache_key]
+                        buckets[(job["task"], job["condition"], job["geo_condition"])].append(job)
+            cache = {}
+            for (task, modality, context), jobs in buckets.items():
+                for j in range(0, len(jobs), args.batch_size):
+                    group = jobs[j:j + args.batch_size]
+                    batch_id = digest([job["key"] for job in group])
+                    tick = time.monotonic()
+                    batch_meta = dict(batch_id=batch_id, batch_size=len(group),
+                                      batch_task=task, batch_modality=modality, batch_context=context)
+                    results = [{**job, "model_id": cfg["model_id"], "run_signature": signature,
+                                "prompt_version": VERSION, "timestamp_utc": timestamp_utc(),
+                                "supplied_prompt": prompt_text(job), **batch_meta} for job in group]
+                    decode_seconds = 0.0
+                    batch_times = dict(processor_seconds=0.0, generation_seconds=0.0)
+                    generated = 0
+                    if args.dry_run:
+                        for result in results:
+                            result["status"] = "planned"
+                    else:
+                        progress("image_decode", **batch_meta)
+                        pending, output = [], {}
+                        decode_start = time.monotonic()
+                        def images(mod, records, db):
+                            result_images = []
+                            for record in records:
+                                k = (mod, str(record["image_id"] if mod == "SAT" else record["view_id"]))
+                                if k not in cache:
+                                    cache[k] = load_image(db, mod, record, cfg["max_image_edge"])
+                                result_images.append(cache[k])
+                            return result_images
+
+                        # Reuse identical text-only controls, including duplicates in a batch.
+                        pending_text = {}
+                        aliases = {}
+                        for i, job in enumerate(group):
+                            try:
+                                loc = job["supplied_location"] if modality == "TEXT" else None
+                                if loc is not None and loc in text_cache:
+                                    output[i] = text_cache[loc]
+                                    results[i]["geo_only_cached"] = True
+                                elif loc is not None and loc in pending_text:
+                                    aliases[i] = pending_text[loc]
+                                    results[i]["geo_only_cached"] = True
+                                else:
+                                    a = images("SAT", job["sat_records"], sat_db)
+                                    b = images("STV", job["stv_records"], stv_db)
+                                    pending.append((i, (job, a, b)))
+                                    if loc is not None:
+                                        pending_text[loc] = i
+                                    results[i]["geo_only_cached"] = False
+                            except Exception as exc:
+                                results[i].update(status="error", error=f"image_decode: {type(exc).__name__}: {exc}")
+                        decode_seconds = time.monotonic() - decode_start
+                        timings["image_decode_seconds"] += decode_seconds
+                        if pending:
+                            try:
+                                generated = len(pending)
+                                values, batch_times = generate_batch(model, processor, [x[1] for x in pending], cfg,
+                                    lambda phase: progress(phase, **batch_meta))
+                                timings["processor_seconds"] += batch_times["processor_seconds"]
+                                timings["generation_seconds"] += batch_times["generation_seconds"]
+                                for (i, _), value in zip(pending, values):
+                                    output[i] = value
+                                    if modality == "TEXT":
+                                        text_cache[group[i]["supplied_location"]] = value
+                            except Exception as exc:
+                                for i, _ in pending:
+                                    results[i].update(status="error", error=f"batch_inference: {type(exc).__name__}: {exc}")
+                        for i, parent in aliases.items():
+                            if parent in output:
+                                output[i] = output[parent]
                             else:
-                                text, qc = generate(model, processor, job, a, b, cfg)
-                                if cache_key is not None:
-                                    text_cache[cache_key] = (text, qc)
-                            parsed, errors = parse_output(text, job)
-                            if qc["hit_token_limit"]:
-                                errors.append("token_limit")
-                            result["geo_only_cached"] = reused
-                            result.update(text=text, parsed=parsed, qc={**qc, "parse_errors": errors},
-                                          status="invalid_output" if errors else "ok",
-                                          model_revision=getattr(model.config, "_commit_hash", None))
-                        except Exception as exc:
-                            result.update(status="error", error=f"{type(exc).__name__}: {exc}")
-                    result["elapsed_seconds"] = round(time.monotonic() - tick, 3)
-                    counts[result["status"]] += 1
-                    out.write(json.dumps(result, ensure_ascii=False, default=str) + "\n")
+                                results[i].update(status="error", error="Text-only parent inference failed")
+                        for i, (text, qc) in output.items():
+                            try:
+                                parsed, errors = parse_output(text, group[i])
+                                if qc["hit_token_limit"]:
+                                    errors.append("token_limit")
+                                results[i].update(text=text, parsed=parsed, qc={**qc, "parse_errors": errors},
+                                                  status="invalid_output" if errors else "ok",
+                                                  model_revision=getattr(model.config, "_commit_hash", None))
+                            except Exception as exc:
+                                results[i].update(text=text, status="invalid_output",
+                                                  qc={**qc, "parse_errors": [f"parser_exception:{type(exc).__name__}"]})
+                    batch_seconds = time.monotonic() - tick
+                    for result in results:
+                        result.update(batch_wall_seconds=round(batch_seconds, 3),
+                                      batch_generated_requests=generated,
+                                      batch_image_decode_seconds=round(decode_seconds, 3),
+                                      batch_processor_seconds=round(batch_times["processor_seconds"], 3),
+                                      batch_generation_seconds=round(batch_times["generation_seconds"], 3),
+                                      elapsed_seconds=round(batch_seconds / len(group), 3))
+                        counts["tasks"] += 1
+                        counts[result["status"]] += 1
+                        out.write(json.dumps(result, ensure_ascii=False, default=str) + "\n")
                     out.flush()
-                    if counts["tasks"] % args.log_every == 0:
-                        print(city, json.dumps(counts), flush=True)
-                        write_progress(args.progress_file, {**counts, "state": "running",
-                                                            "elapsed_seconds": time.monotonic() - start})
-        print(json.dumps(counts), flush=True)
-        write_progress(args.progress_file, {**counts, "state": "complete_with_errors" if counts["error"] else "complete",
-                                            "elapsed_seconds": time.monotonic() - start})
+                    progress("running", **batch_meta)
+                    if counts["tasks"] % args.log_every == 0 or counts["tasks"] == counts["total_tasks"]:
+                        print(f"CBGs {counts['finished_cbgs']}/{counts['selected_cbgs']} | "
+                              f"tasks {counts['tasks']}/{counts['total_tasks']} | "
+                              f"{task}/{modality}/{context} | batch={generated}/{len(group)} "
+                              f"decode={decode_seconds:.2f}s processor={batch_times['processor_seconds']:.2f}s "
+                              f"generate={batch_times['generation_seconds']:.2f}s | "
+                              f"ok={counts['ok']} invalid={counts['invalid_output']} error={counts['error']}", flush=True)
+            counts["finished_cbgs"] += len(block)
+            progress("running")
+        current = []
+        print(json.dumps({**counts, **timings}), flush=True)
+        progress("complete_with_errors" if counts["error"] else "complete")
         if counts["error"]:
             raise RuntimeError("Infrastructure/image errors remain; rerun identical command to retry. Invalid model outputs are retained.")
 
